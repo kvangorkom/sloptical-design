@@ -112,4 +112,29 @@ describe('optimizeAsph', () => {
     });
     assert.ok(o.after < 0.8 * o.before, `${o.before} → ${o.after}`);
   });
+
+  test('after a grating each wavelength is its own spot: the spectrum is kept, not squeezed', () => {
+    const rows = [
+      { t: 50, ap: 10, lam: 0.5 },
+      surf({ type: 'mirror', tilt: 10, lines: 600, order: 1, t: 100 }),
+      surf({ type: 'mirror', R: -400, tilt: 5, t: 200 }),
+      surf(),
+    ];
+    const opts = {
+      vary: [{ ri: 2, n: 3 }],
+      fields: [0],
+      lambdas: [0.5, 0.45, 0.55],
+      lambda: 0.5,
+      refocus: true,
+    };
+    const o = O.optimizeAsph(rows, opts);
+    const spread = R => {
+      const S = O.build(R);
+      const y = l => O.trace(O.atWavelength(S, R, l, 0.5), 0, 0, 0).at(-1).loc[1];
+      return y(0.55) - y(0.45);
+    };
+    near(spread(o.rows), spread(rows), 0.01 * spread(rows), 'spectrum');
+    near(o.rows.at(-2).t, 200, 0.1, 'focus');
+    assert.ok(o.after <= o.before, `${o.before} → ${o.after}`);
+  });
 });

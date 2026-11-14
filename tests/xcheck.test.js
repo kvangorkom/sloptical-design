@@ -137,6 +137,27 @@ const DESIGNS = {
       {},
     ),
   },
+  'Aspheric singlet f/2, two fields': {
+    lambda: 0.55,
+    fields: [0, 2],
+    wfe: true,
+    rows: rows(
+      { t: 0, ap: 12.5 },
+      { R: 60, t: 8, n: 1.5168, asph: [-6e-8, -5.9e-9, 3.5e-11, -7.6e-14] },
+      { R: -400, t: 96.76, solve: { t: { type: 'focus' } } },
+      {},
+    ),
+  },
+  'Off-axis aspheric mirror': {
+    lambda: 0.55,
+    fields: [0, 0.3],
+    wfe: true,
+    rows: rows(
+      { t: 300, ap: 25 },
+      mirror({ R: -1000, k: -0.8, d: 120, asph: [2e-11, -1e-16], t: -480, solve: { t: { type: 'focus' } } }),
+      {},
+    ),
+  },
   'Fold mirror and a tilted lens': {
     lambda: 0.55,
     fields: [0, 1],
@@ -223,7 +244,8 @@ describe(
         const scale = Math.max(...S.map(s => Math.hypot(...s.V)));
         d.fields.forEach((f, k) => {
           compareHits(hits(S, pts, f), r.hits[k], scale, `field ${JSON.stringify(f)}`);
-          near(spotOf(S, pts, f), spot3(r.hits[k]), 1e-6 * (1 + spot3(r.hits[k])), `field ${f} RMS spot`);
+          const both = pts.filter((_, n) => r.hits[k][n]); // (batoid loses a ray exactly on an asphere's axis)
+          near(spotOf(S, both, f), spot3(r.hits[k]), 1e-6 * (1 + spot3(r.hits[k])), `field ${f} RMS spot`);
           if (d.wfe) near(wfeOf(S, a, f, d.lambda), r.wfe[k], WFE(r.wfe[k]), `field ${f} RMS WFE (waves)`);
         });
         const efl = O.efl(S, a * 1e-4);
@@ -285,9 +307,12 @@ describe(
     const rowsOf = s =>
       rows(
         { t: s.pupil_t, ap: s.ap },
-        ...s.rows.map(r =>
-          r.mirror ? mirror({ R: r.R, k: r.k, t: r.t }) : { R: r.R, k: r.k, t: r.t, n: r.n / (s.n_air ?? 1) },
-        ),
+        ...s.rows.map(r => ({
+          ...(r.mirror
+            ? mirror({ R: r.R, k: r.k, t: r.t })
+            : { R: r.R, k: r.k, t: r.t, n: r.n / (s.n_air ?? 1) }),
+          ...(r.asph && { asph: r.asph }),
+        })),
       );
     const viaBatoid = have.batoid
       ? python(

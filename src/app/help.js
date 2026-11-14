@@ -76,7 +76,7 @@ function helpDialog(view = 'keys') {
     ],
     [
       'Aspheres',
-      'the Asph column adds even terms A4 r⁴ + A6 r⁶ + … to a surface’s conic (foci and locks act on the conic). Mark surfaces Vary and press Optimize: their terms (and, if asked, the focus) are solved for the smallest RMS spot on the last surface over every field and wavelength. With Stigmatic on, a mirror that images perfectly stays a pure conic.',
+      'the Asph column adds even terms A4 r⁴ + A6 r⁶ + … to a surface’s conic (foci and locks act on the conic). Mark surfaces Vary and press Optimize: their terms (and, if asked, the focus) are solved for the smallest RMS spot on the last surface over every field and wavelength (each about its own centre, so a grating’s spectrum or lateral colour is left as it is). With Stigmatic on, a mirror that images perfectly stays a pure conic.',
     ],
     [
       'Off-axis ∠°',

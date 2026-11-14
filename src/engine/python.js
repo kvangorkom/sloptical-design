@@ -49,7 +49,7 @@
     const gratings = S.flatMap((s, i) =>
       s.gk ? [`${i}: (${py(1e3 / s.lines)}, ${s.order ?? 1}, ${py(((s.groove || 0) * Math.PI) / 180)})`] : [],
     );
-    const asph = S.flatMap((s, i) => (s.A ? [`${i}: [0.0, ${s.A.map(py).join(', ')}]`] : [])); // (both libraries start at r²)
+    const asph = S.flatMap((s, i) => (s.A ? [`${i}: [0.0, ${s.A.map(py).join(', ')}]`] : [])); // (as optiland: from r²)
     const beam = rows[0].R || 0;
     const doc =
       lib === 'batoid'
@@ -109,7 +109,7 @@ ASPH = {${asph.join(', ')}}
 
 def surface(R, k, coefs=None):
     if coefs:
-        return batoid.Asphere(R, k, coefs)
+        return batoid.Asphere(R, k, coefs[1:])  # (batoid's start at r⁴)
     if R == 0:
         return batoid.Plane()
     if k == -1:

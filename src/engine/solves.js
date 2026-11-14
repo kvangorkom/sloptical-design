@@ -577,7 +577,7 @@
   }
 
   /** Asphere terms (and, with refocus, the distance into the last surface) that minimise the RMS spot on the last surface
-   *  over every field and wavelength: each field's spot about its own centroid, all wavelengths together. Damped least
+   *  over every field and wavelength, each about its own centroid (so a spectrum or lateral colour is kept). Damped least
    *  squares (Levenberg–Marquardt) on hexapolar pupil rays. vary: [{ ri, n }], row ri's first n terms (A4, A6, …). Rays
    *  lost at the start are left out; a step that loses one is refused. Leaves rows as they are; returns { rows, before,
    *  after } (RMS radius, mm). */
@@ -594,7 +594,7 @@
       }
     const Ls = lambdas?.length ? lambdas : [lambda];
     const last = R.length - 2; // (the last surface, in S)
-    const bundles = fields.flatMap((f, j) => Ls.map(l => ({ f, j, l })));
+    const bundles = fields.flatMap(f => Ls.map(l => ({ f, l })));
     const keep = bundles.map(({ f, l }) => {
       const Sl = atWavelength(S0, R, l, lambda);
       return P.filter(([x, y]) => trace(Sl, x, y, f).length === S0.length);
@@ -622,19 +622,18 @@
       });
       if (refocus) R[last].t = x.at(-1);
     };
+    // each field and wavelength about its own centroid: where a wavelength lands is the design's (a grating's spectrum,
+    // lateral colour), not something for the terms to undo
     const res = () => {
       const S = build(R);
       const out = [];
-      for (let j = 0; j < fields.length; j++) {
+      for (let b = 0; b < bundles.length; b++) {
+        const Sl = atWavelength(S, R, bundles[b].l, lambda);
         const pts = [];
-        for (let b = 0; b < bundles.length; b++) {
-          if (bundles[b].j !== j) continue;
-          const Sl = atWavelength(S, R, bundles[b].l, lambda);
-          for (const [x, y] of keep[b]) {
-            const r = trace(Sl, x, y, fields[j]);
-            if (r.length < S.length) return null;
-            pts.push(r.at(-1).loc);
-          }
+        for (const [x, y] of keep[b]) {
+          const r = trace(Sl, x, y, bundles[b].f);
+          if (r.length < S.length) return null;
+          pts.push(r.at(-1).loc);
         }
         const c = [0, 1].map(k => pts.reduce((s, p) => s + p[k], 0) / pts.length);
         pts.forEach(p => out.push(p[0] - c[0], p[1] - c[1]));

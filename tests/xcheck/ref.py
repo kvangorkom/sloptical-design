@@ -296,7 +296,7 @@ def describe_optiland(op, pupil):
     if np.isfinite(float(np.ravel(sg.positions)[0])):
         raise ValueError("finite object")
     geos = {type(s.geometry).__name__ for s in S[1:]}
-    if not geos <= {"Plane", "StandardGeometry"}:
+    if not geos <= {"Plane", "StandardGeometry", "EvenAsphere"}:
         raise ValueError(f"surfaces {sorted(geos)}")
     for s in S:
         cs = s.geometry.cs
@@ -321,7 +321,12 @@ def describe_optiland(op, pupil):
         if mirror:
             d = -d
         t = (z[i + 1] - z[i]) * d if i + 1 < len(S) else 0.0
-        rows.append({"R": 0.0 if not np.isfinite(R) else R * din, "k": k, "t": float(t), "n": n, "mirror": mirror})
+        C = [float(np.ravel(c)[0]) for c in getattr(s.geometry, "coefficients", None) or []]  # (an even asphere: r², r⁴, …)
+        if C and C[0]:
+            raise ValueError("an r² asphere term")
+        asph = [c * din for c in C[1:]]                                  # (the sag turns with the frame, as R does)
+        rows.append({"R": 0.0 if not np.isfinite(R) else R * din, "k": k, "t": float(t), "n": n, "mirror": mirror,
+                     **({"asph": asph} if any(asph) else {})})
     epl, epd = float(np.ravel(op.paraxial.EPL())[0]), float(np.ravel(op.paraxial.EPD())[0])
     top = float(op.fields.max_field)
     fields = [float(f[1]) * top for f in op.fields.get_field_coords()]
