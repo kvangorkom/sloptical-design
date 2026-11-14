@@ -15,6 +15,7 @@ function renderTable() {
       .map(([, h, tip]) => `<th title="${tip}">${h}</th>`)
       .join('') +
     '<th class="l" title="Pin a focus of the parent conic to a point, and choose which values vary to hold it">Foci</th>' +
+    '<th class="l" title="Even-asphere terms (A4 r⁴ + A6 r⁶ + …) added to the conic, and Optimize (* : varied by it)">Asph</th>' +
     '<th title="Show where this plane is re-imaged through the system (in the pupil row: the entrance pupil)">Images</th><th></th></tr></thead><tbody>' +
     sys.rows
       .map(
@@ -40,6 +41,9 @@ function renderTable() {
             .join('') +
           (i
             ? `<td class="foc"><button data-act="foci" aria-haspopup="dialog" aria-label="Foci of S${i}"></button></td>`
+            : '<td></td>') +
+          (i && r.type !== 'paraxial'
+            ? `<td class="asp"><button data-act="asph" aria-haspopup="dialog" aria-label="Asphere terms of S${i}">${asphCell(r)}</button></td>`
             : '<td></td>') +
           `<td class="cj"><input type="checkbox" data-k="conj" aria-label="Show the images of ${i ? 'S' + i : 'the pupil'}"${r.conj ? ' checked' : ''}></td>` +
           `<td class="act"><button data-act="add" aria-label="Insert a surface after ${i ? 'S' + i : 'the pupil'}" title="Insert after">+</button>` +
@@ -133,6 +137,7 @@ $('tbl').onclick = ({ target: el }) => {
     setHov({ i: i - 1 });
   }
   if (act === 'foci') return lk?.ri === i ? hideLock() : showLock(i, el.closest('button'));
+  if (act === 'asph') return ak?.ri === i ? hideAsph() : showAsph(i, el.closest('button'));
   if (el.dataset.cfgm !== undefined) return toggleMember(el);
   if (act === 'add') {
     const last = i === R.length - 1;

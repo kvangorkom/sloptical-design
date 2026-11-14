@@ -49,6 +49,7 @@
     const gratings = S.flatMap((s, i) =>
       s.gk ? [`${i}: (${py(1e3 / s.lines)}, ${s.order ?? 1}, ${py(((s.groove || 0) * Math.PI) / 180)})`] : [],
     );
+    const asph = S.flatMap((s, i) => (s.A ? [`${i}: [0.0, ${s.A.map(py).join(', ')}]`] : [])); // (both libraries start at r²)
     const beam = rows[0].R || 0;
     const doc =
       lib === 'batoid'
@@ -96,10 +97,19 @@ ${
 GRATINGS = {${gratings.join(', ')}}
 `
     : ''
-}`;
+}${
+      asph.length
+        ? `
+# even aspheres, by their place in SURFACES: sag terms for r², r⁴, r⁶, … added to the conic's (in the surface's own frame)
+ASPH = {${asph.join(', ')}}
+`
+        : ''
+    }`;
     const batoid = `
 
-def surface(R, k):
+def surface(R, k, coefs=None):
+    if coefs:
+        return batoid.Asphere(R, k, coefs)
     if R == 0:
         return batoid.Plane()
     if k == -1:
@@ -112,8 +122,8 @@ def surface(R, k):
 def build():
     """The system as a batoid CompoundOptic, traced in the order listed."""
     items = []
-    for name, kind, ${three ? 'V, ROT' : 'y, z, rx'}, R, k, n1, n2 in SURFACES:
-        kw = dict(name=name, surface=surface(R, k), coordSys=batoid.CoordSys(${three ? 'origin=list(V), rot=np.array(ROT)' : 'origin=[0.0, y, z], rot=batoid.RotX(rx)'}),
+    for i, (name, kind, ${three ? 'V, ROT' : 'y, z, rx'}, R, k, n1, n2) in enumerate(SURFACES):
+        kw = dict(name=name, surface=surface(R, k${asph.length ? ', ASPH.get(i)' : ''}), coordSys=batoid.CoordSys(${three ? 'origin=list(V), rot=np.array(ROT)' : 'origin=[0.0, y, z], rot=batoid.RotX(rx)'}),
                   inMedium=batoid.ConstMedium(n1), outMedium=batoid.ConstMedium(n2))
         items.append({"mirror": batoid.Mirror, "image": batoid.Detector}.get(kind, batoid.RefractiveInterface)(**kw))
     return batoid.CompoundOptic(items=items, name=NAME, inMedium=batoid.ConstMedium(SURFACES[0][${three ? -2 : 7}]), outMedium=batoid.ConstMedium(SURFACES[-1][${three ? -1 : 8}]))
@@ -167,6 +177,12 @@ def build():
         if i - 2 in GRATINGS:
             period, order, groove = GRATINGS[i - 2]
             kw.update(surface_type="grating", grating_period=period, grating_order=order, groove_orientation_angle=groove)`
+                : ''
+            }${
+              asph.length
+                ? `
+        if i - 2 in ASPH:
+            kw.update(surface_type="even_asphere", coefficients=ASPH[i - 2])`
                 : ''
             }
         op.surfaces.add(**kw)

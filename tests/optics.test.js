@@ -1402,7 +1402,13 @@ describe('Zemax import (fromZemax)', () => {
     const S = O.build(im.rows);
     near(im.rows[0].ap, 12.7, 1e-12, 'ENPD in inches');
     assert.equal(im.lambda, 0.6328);
-    assert.deepEqual(im.warnings, ['higher-order terms of EVENASPH surfaces ignored']);
+    assert.deepEqual(im.warnings, []);
+    near(Math.abs(im.rows[2].asph[0]), 1e-5 / 25.4 ** 3, 1e-20, 'the r⁴ term, in mm');
+    assert.equal(
+      Math.sign(im.rows[2].asph[0]),
+      Math.sign(im.rows[2].R),
+      'turned with its frame, as the curvature is',
+    );
     near(O.angle(S[0].uOut), 90, 1e-9, 'the twisted fold turns the beam toward +y');
     [
       [0, 101.6],

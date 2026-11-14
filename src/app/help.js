@@ -75,6 +75,10 @@ function helpDialog(view = 'keys') {
       'the Foci column pins a conic’s F1 or F2 to a point and chooses what may vary to hold it.',
     ],
     [
+      'Aspheres',
+      'the Asph column adds even terms A4 r⁴ + A6 r⁶ + … to a surface’s conic (foci and locks act on the conic). Mark surfaces Vary and press Optimize: their terms (and, if asked, the focus) are solved for the smallest RMS spot on the last surface over every field and wavelength. With Stigmatic on, a mirror that images perfectly stays a pure conic.',
+    ],
+    [
       'Off-axis ∠°',
       'in the off-axis cell’s popover, give it as the parent’s normal angle instead of a height: 90° puts the beam on an ellipsoid’s equator, and past 90° on its far half; any tilt works.',
     ],

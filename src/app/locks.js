@@ -37,7 +37,7 @@ const tgtName = tg =>
               ? label(tg.at - 1) + (tg.f ? ` F${tg.f}` : '')
               : '?';
 /** The value and lock popovers open over the view for a popup's editor, else in the surface list (where they live). */
-const home = { jog: $('jog').parentElement, lock: $('lock').parentElement };
+const home = { jog: $('jog').parentElement, lock: $('lock').parentElement, asph: $('asph').parentElement };
 function hostFor(el, anchor) {
   const inPop = !!anchor.closest('.pop');
   const h = inPop ? $('main') : home[el.id];

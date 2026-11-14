@@ -1201,7 +1201,8 @@ td.cj {
 td.cj input {
   accent-color: var(--conj);
 }
-td.foc button {
+td.foc button,
+td.asp button {
   font: 12px var(--ui);
   font-weight: 400;
   border-color: transparent;
@@ -1224,7 +1225,8 @@ td.foc button.fail {
 td.foc button.off {
   color: var(--mute);
 }
-#lock {
+#lock,
+#asph {
   position: absolute;
   z-index: 3;
   display: grid;
@@ -1237,16 +1239,19 @@ td.foc button.off {
   font: 12px var(--ui);
   min-width: 300px;
 }
-#lock .lkH {
+#lock .lkH,
+#asph .lkH {
   font-weight: 600;
 }
-#lock .lkH small {
+#lock .lkH small,
+#asph .lkH small {
   display: block;
   font: 11px var(--mono);
   color: var(--mute);
   font-weight: 400;
 }
-#lock label {
+#lock label,
+#asph label {
   justify-content: space-between;
 }
 #lock select {
@@ -1256,13 +1261,33 @@ td.foc button.off {
   background: var(--lock);
   border-color: var(--lock);
 }
-#lock .lkS {
+#lock .lkS,
+#asph .lkS {
   font-size: 11px;
   color: var(--mute);
   max-width: 340px;
 }
-#lock .lkS.bad {
+#lock .lkS.bad,
+#asph .lkS.bad {
   color: var(--bad);
+}
+#asph .aT {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 4px 12px;
+}
+#asph .aT input {
+  width: 9em;
+  margin-left: 6px;
+  font: 12px var(--mono);
+}
+#asph .aR {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+#asph .lkS:empty {
+  display: none;
 }
 #lock .lkS.ok {
   color: var(--lock);

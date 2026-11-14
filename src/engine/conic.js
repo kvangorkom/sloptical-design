@@ -1,14 +1,26 @@
 // conic.js — Conic surfaces: sag, ray–conic intersection, off-axis segments, foci, and outlines for drawing.
 //
 // A surface is described in its own local frame (see trace.js for how frames are placed). Sag:
-//   z = c r² / (1 + √(1 − (1 + k) c² r²)),  c = 1/R (R = 0: flat).
+//   z = c r² / (1 + √(1 − (1 + k) c² r²)) + A4 r⁴ + A6 r⁶ + …,  c = 1/R (R = 0: flat). The polynomial terms (A, a row's
+//   `asph`: an even asphere) are optional; the conic alone (the parent, with its foci) is what has a closed form.
 
 (function engineConic(Optics) {
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(engineConic)); // (extensions' worker rebuilds the engine from these)
   ('use strict');
   const { add, dot, toL, toW } = Optics;
 
-  const sag = (c, k, r2) => (c * r2) / (1 + Math.sqrt(1 - (1 + k) * c * c * r2));
+  /** Sag at r² = r2; A: the asphere terms [A4, A6, …] (optional). */
+  const sag = (c, k, r2, A) => {
+    let z = (c * r2) / (1 + Math.sqrt(1 - (1 + k) * c * c * r2));
+    if (A) for (let i = 0, p = r2 * r2; i < A.length; i++, p *= r2) z += A[i] * p;
+    return z;
+  };
+  /** dz/d(r²) of sag (for the normal of an asphere: ∝ (2x z', 2y z', −1)). */
+  const dsag = (c, k, r2, A) => {
+    let d = c / (2 * Math.sqrt(1 - (1 + k) * c * c * r2));
+    if (A) for (let i = 0, p = r2; i < A.length; i++, p *= r2) d += (i + 2) * A[i] * p;
+    return d;
+  };
 
   /** Where the line P + τD (local coordinates) meets the conic F = c(x²+y²+Kz²) − 2z = 0, K = 1 + k: the finite roots τ of
    *  Aτ² + 2Bτ + C = 0, each in the numerically stable form (a flat, or a line parallel to a paraboloid's axis, has one).
@@ -53,7 +65,7 @@
   function segPoint(s, v) {
     if (!s.seg) {
       const y = s.d + v;
-      return [0, y, sag(s.c, s.k, y * y)];
+      return [0, y, sag(s.c, s.k, y * y, s.A)];
     }
     const P = [0, s.d + v * s.tg[1], s.zM + v * s.tg[2]];
     const ts = roots(s.c, 1 + s.k, P, s.nb);
@@ -135,7 +147,7 @@
     if (!x) return segPoint(s, v);
     if (!s.seg) {
       const y = s.d + v;
-      return [x, y, sag(s.c, s.k, x * x + y * y)];
+      return [x, y, sag(s.c, s.k, x * x + y * y, s.A)];
     }
     const P = [x, s.d + v * s.tg[1], s.zM + v * s.tg[2]];
     const ts = roots(s.c, 1 + s.k, P, s.nb);
@@ -222,6 +234,7 @@
 
   Object.assign(Optics, {
     sag,
+    dsag,
     roots,
     atAngle,
     angleAt,

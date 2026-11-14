@@ -3,8 +3,24 @@
 (function engineSolves(Optics) {
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(engineSolves)); // (extensions' worker rebuilds the engine from these)
   ('use strict');
-  const { add, cross, dot, euler, unit, angleAt, foci, build, is3D, angle, curv, inFocus, lstsq, secant } =
-    Optics;
+  const {
+    add,
+    cross,
+    dot,
+    euler,
+    unit,
+    angleAt,
+    foci,
+    build,
+    is3D,
+    angle,
+    curv,
+    inFocus,
+    lstsq,
+    secant,
+    trace,
+    atWavelength,
+  } = Optics;
 
   /** Solves offered for rows[ri][k]: 'focus' (the beam converges on the next surface) and 'collim' (collimated output).
    *  On a distance they act on the next optic's output; on R, k, d, tilt or n (a paraxial lens's f), on this optic's own output. */
@@ -560,7 +576,138 @@
     return { keep, zero, spare };
   }
 
+  /** Asphere terms (and, with refocus, the distance into the last surface) that minimise the RMS spot on the last surface
+   *  over every field and wavelength: each field's spot about its own centroid, all wavelengths together. Damped least
+   *  squares (Levenberg–Marquardt) on hexapolar pupil rays. vary: [{ ri, n }], row ri's first n terms (A4, A6, …). Rays
+   *  lost at the start are left out; a step that loses one is refused. Leaves rows as they are; returns { rows, before,
+   *  after } (RMS radius, mm). */
+  function optimizeAsph(rows, { vary, fields = [0], lambdas, lambda = 0.55, refocus = false, iters = 60 }) {
+    const R = structuredClone(rows);
+    const S0 = build(R);
+    if (S0.dp) throw new Error('not for a double pass');
+    const a = R[0].ap;
+    const P = [[0, 0]];
+    for (let k = 1; k <= 5; k++)
+      for (let j = 0; j < 6 * k; j++) {
+        const t = (Math.PI * j) / (3 * k);
+        P.push([((a * k) / 5) * Math.cos(t), ((a * k) / 5) * Math.sin(t)]);
+      }
+    const Ls = lambdas?.length ? lambdas : [lambda];
+    const last = R.length - 2; // (the last surface, in S)
+    const bundles = fields.flatMap((f, j) => Ls.map(l => ({ f, j, l })));
+    const keep = bundles.map(({ f, l }) => {
+      const Sl = atWavelength(S0, R, l, lambda);
+      return P.filter(([x, y]) => trace(Sl, x, y, f).length === S0.length);
+    });
+    // each term scaled by its surface's beam radius, as the sag it adds there (so the steps are alike)
+    const h = vary.map(({ ri }) => {
+      const s = S0[ri - 1];
+      const rs = bundles.flatMap(({ f }, b) =>
+        keep[b].map(([x, y]) => trace(S0, x, y, f)[ri - 1]).filter(Boolean),
+      );
+      return Math.max(...rs.map(r => Math.hypot(r.loc[0], r.loc[1] + (s.seg ? 0 : s.d))), 1e-3);
+    });
+    const keys = vary.flatMap(({ ri, n }, v) =>
+      Array.from({ length: n }, (_, i) => ({ ri, i, sc: h[v] ** (2 * i + 4) })),
+    );
+    const get = () => [
+      ...keys.map(({ ri, i, sc }) => (R[ri].asph?.[i] ?? 0) * sc),
+      ...(refocus ? [R[last].t] : []),
+    ];
+    const set = x => {
+      keys.forEach(({ ri, i, sc }, m) => {
+        const A = (R[ri].asph ??= []);
+        while (A.length <= i) A.push(0);
+        A[i] = x[m] / sc;
+      });
+      if (refocus) R[last].t = x.at(-1);
+    };
+    const res = () => {
+      const S = build(R);
+      const out = [];
+      for (let j = 0; j < fields.length; j++) {
+        const pts = [];
+        for (let b = 0; b < bundles.length; b++) {
+          if (bundles[b].j !== j) continue;
+          const Sl = atWavelength(S, R, bundles[b].l, lambda);
+          for (const [x, y] of keep[b]) {
+            const r = trace(Sl, x, y, fields[j]);
+            if (r.length < S.length) return null;
+            pts.push(r.at(-1).loc);
+          }
+        }
+        const c = [0, 1].map(k => pts.reduce((s, p) => s + p[k], 0) / pts.length);
+        pts.forEach(p => out.push(p[0] - c[0], p[1] - c[1]));
+      }
+      return out;
+    };
+    const cost = r => (r ? r.reduce((s, v) => s + v * v, 0) : Infinity);
+    const rms = r => Math.sqrt((2 * cost(r)) / r.length);
+    let x = get();
+    let r = res();
+    if (!r) throw new Error('rays lost');
+    const before = rms(r);
+    let mu = 1e-3;
+    for (let it = 0; it < iters; it++) {
+      const d = 1e-6;
+      const J = x.map((_, m) => {
+        const x2 = x.slice();
+        x2[m] += d;
+        set(x2);
+        const r2 = res();
+        set(x);
+        return r2 ? r2.map((v, q) => (v - r[q]) / d) : r.map(() => 0);
+      });
+      const A = J.map(a => J.map(b => dot2(a, b)));
+      const g = J.map(a => dot2(a, r));
+      let ok = false;
+      while (mu < 1e12) {
+        const step = solveLin(
+          A.map((row, m) => row.map((v, q) => v + (m === q ? mu * (A[m][m] || 1) : 0))),
+          g.map(v => -v),
+        );
+        const xn = x.map((v, m) => v + step[m]);
+        set(xn);
+        const rn = res();
+        if (cost(rn) < cost(r)) {
+          ok = cost(r) - cost(rn) > 1e-12 * cost(r);
+          [x, r] = [xn, rn];
+          mu /= 3;
+          break;
+        }
+        set(x);
+        mu *= 4;
+      }
+      if (!ok) break;
+    }
+    set(x);
+    R.forEach(q => {
+      if (!q.asph) return;
+      while (q.asph.length && !q.asph.at(-1)) q.asph.pop(); // (no trailing zero terms)
+      if (!q.asph.length) delete q.asph;
+    });
+    return { rows: R, before, after: rms(r) };
+  }
+  /** Solve the small dense system M x = b (Gaussian elimination, partial pivoting). */
+  function solveLin(M, b) {
+    const n = b.length;
+    const T = M.map((row, i) => [...row, b[i]]);
+    for (let i = 0; i < n; i++) {
+      const p = T.reduce((m, row, k) => (k >= i && Math.abs(row[i]) > Math.abs(T[m][i]) ? k : m), i);
+      [T[i], T[p]] = [T[p], T[i]];
+      for (let k = i + 1; k < n; k++) {
+        const f = T[k][i] / T[i][i];
+        for (let c = i; c <= n; c++) T[k][c] -= f * T[i][c];
+      }
+    }
+    const x = Array(n).fill(0);
+    for (let i = n - 1; i >= 0; i--)
+      x[i] = (T[i][n] - T[i].slice(i + 1, n).reduce((s, v, k) => s + v * x[i + 1 + k], 0)) / T[i][i];
+    return x;
+  }
+
   Object.assign(Optics, {
+    optimizeAsph,
     solvesFor,
     applySolves,
     VARY,

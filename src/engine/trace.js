@@ -18,6 +18,8 @@
 //     can reach. Such a segment is described from its own tangent plane rather than the parent's (see segPoint).
 //   • Sag z = c r² / (1 + √(1 − (1+k) c² r²)), c = 1/R (R=0 ⇒ flat). R>0 puts the centre of curvature
 //     downstream of the incoming light (Zemax convention while light travels +z).
+//   • `asph` [A4, A6, …] adds A4 r⁴ + A6 r⁶ + … to the sag (an even asphere, about the parent's axis; not with oa 'angle').
+//     Rays then meet it by Newton's method from the conic's root. Foci, locks and Stigmatic act on the conic alone.
 //   • `n` is the index after a refracting surface. Mirrors keep the index. `ap` > 0 vignettes rays: a round aperture of
 //     that radius about the segment centre, or with `apX` > 0 a rectangular one, half-widths apX along the surface's x
 //     and ap along its y.
@@ -59,6 +61,7 @@
     atAngle,
     roots,
     sag,
+    dsag,
   } = Optics;
 
   /** Whether a design uses the third dimension (a tiltY or clock, a grating whose turned grooves send the light out of the
@@ -72,6 +75,22 @@
         ['tiltY', 'clock'].some(k => r.lock?.vary?.includes(k)) ||
         [r.lock?.f1, r.lock?.f2].some(t => t?.p?.length === 3),
     );
+
+  /** Where the line P + τD (local) meets asphere s: Newton's method on sag(x² + y²) − z from τ (the conic's root). NaN if it
+   *  doesn't converge (the line misses, or leaves the conic's domain). */
+  function onAsphere(s, P, D, τ) {
+    for (let it = 0; it < 40; it++) {
+      const x = P[0] + D[0] * τ;
+      const y = P[1] + D[1] * τ;
+      const r2 = x * x + y * y;
+      const F = sag(s.c, s.k, r2, s.A) - P[2] - D[2] * τ;
+      const dτ = F / (2 * dsag(s.c, s.k, r2, s.A) * (x * D[0] + y * D[1]) - D[2]);
+      if (!isFinite(dτ)) return NaN;
+      τ -= dτ;
+      if (Math.abs(dτ) < 1e-13 * (1 + Math.abs(τ))) return τ;
+    }
+    return NaN;
+  }
 
   /** Trace ray {p,u,n,L} through surface s. Returns {p,u,n,L,loc:[x,y],ci} or null. L is optical path length; loc is
    *  the hit point relative to the segment centre (across the parent's axis, or with oa 'angle' along its tangent plane);
@@ -89,13 +108,15 @@
     const ts = roots(c, K, P, D, back && !s.mirror ? -s.side : s.side);
     const far = τ => (isFinite(s.zM) ? Math.hypot(...add(add(P, D, τ), M, -1)) : Math.abs(τ));
     if (!ts.length) return null;
-    const τ = ts.reduce((a, b) => (far(b) < far(a) ? b : a));
+    let τ = ts.reduce((a, b) => (far(b) < far(a) ? b : a));
+    if (s.A && !isFinite((τ = onAsphere(s, P, D, τ)))) return null;
     const L = add(P, D, τ);
     const loc = s.seg ? [L[0], (L[1] - s.d) * s.tg[1] + (L[2] - s.zM) * s.tg[2]] : [L[0], L[1] - s.d];
     const out = s.apX > 0 ? Math.abs(loc[0]) > s.apX || Math.abs(loc[1]) > s.ap : Math.hypot(...loc) > s.ap;
     if ((s.ap > 0 && out) || !isFinite(L[2])) return null;
     if (s.para) return lens(s, L, D, n, opl + n * τ, loc, back);
-    let N = unit([c * L[0], c * L[1], c * K * L[2] - 1]);
+    const z1 = s.A && 2 * dsag(c, s.k, L[0] * L[0] + L[1] * L[1], s.A);
+    let N = unit(s.A ? [z1 * L[0], z1 * L[1], -1] : [c * L[0], c * L[1], c * K * L[2] - 1]);
     let cos = -dot(D, N);
     if (cos < 0) {
       N = N.map(v => -v);
@@ -215,7 +236,8 @@
       const pv = r.pivot;
       const ref = pv ? pv.ref : r.tilt;
       const seg = r.oa === 'angle';
-      const [yM, zM] = seg ? (c ? atAngle(c, r.k, r.d) : [0, 0]) : [r.d, sag(c, r.k, r.d * r.d)]; // the segment centre, local
+      const A = !seg && !para && r.asph?.some(v => v) ? r.asph : null; // (asphere terms)
+      const [yM, zM] = seg ? (c ? atAngle(c, r.k, r.d) : [0, 0]) : [r.d, sag(c, r.k, r.d * r.d, A)]; // the segment centre, local
       const at = pv?.at;
       const three = r.tiltY || r.clock || fx[0] !== 1 || fx[1] !== 0 || fx[2] !== 0;
       let s;
@@ -260,7 +282,7 @@
           nIn: ray.n,
         };
       }
-      Object.assign(s, { d: yM, zM, th: angleAt(c, r.k, yM, zM), seg, uIn: ray.u, exIn: fx, eyIn: fy });
+      Object.assign(s, { d: yM, zM, th: angleAt(c, r.k, yM, zM), seg, A, uIn: ray.u, exIn: fx, eyIn: fy });
       if (para) Object.assign(s, { para, f: r.f || 0, n: r.n || ray.n });
       if (r.lines) {
         const az = ((r.groove || 0) * Math.PI) / 180;

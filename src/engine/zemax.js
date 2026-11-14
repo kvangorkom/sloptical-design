@@ -27,6 +27,15 @@
 
   /** A grating's lines for a .zmx (a Diffraction Grating surface: lines/µm, then the order, which changes sign with the
    *  surface's y, g = −1 in a flipped frame). Its grooves lie along the surface's x (a `groove` turn isn't written). */
+  /** An even asphere's terms (EVENASPH: PARM 1 the r² term, unused here; 2… r⁴ …), in the frame's sign g. */
+  const asphOut = (s, g) =>
+    s.A && !s.gk ? ['PARM 1 0', ...s.A.map((v, i) => `PARM ${i + 2} ${(g * v).toExponential(15)}`)] : [];
+  /** Asphere terms read: trailing zeros dropped; null when none. */
+  const asphIn = A => {
+    const a = A.map(v => v || 0);
+    while (a.length && !a.at(-1)) a.pop();
+    return a.length ? a : null;
+  };
   const grooves = (s, g) => (s.gk ? [`PARM 1 ${s.lines * 1e-3}`, `PARM 2 ${g * (s.order ?? 1)}`] : []);
 
   /** Zemax OpticStudio sequential lens file (.zmx) for the current geometry: surfaces, conics, spacings, glasses, fields,
@@ -55,12 +64,13 @@
       ...S.map((s, i, _, g = σ, __ = s.mirror && (σ = -σ)) => ({
         V: s.V,
         ez: s.ez.map(v => g * v),
-        type: s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : 'STANDARD',
+        type: s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : s.A ? 'EVENASPH' : 'STANDARD',
         lines: [
           `COMM ${(s.name || 'S' + (i + 1)).replace(/\s+/g, '_')}`,
           `CURV ${E(g * s.c)}`,
           ...(s.para ? [`PARM 1 ${E(s.f)}`, 'PARM 2 1'] : [`CONI ${E(s.k)}`]), // (an ideal lens: focal length, OPD by integration)
           ...grooves(s, g),
+          ...asphOut(s, g),
           ...(s.mirror
             ? ['GLAS MIRROR 0 0 1.5 40 0 0 0 0 0 0']
             : s.nOut !== 1
@@ -224,12 +234,13 @@
         Z: ez.map(v => g * v),
       };
       if (!s) return { ...out, type: 'STANDARD', lines: e.plain };
-      out.type = s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : 'STANDARD';
+      out.type = s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : s.A ? 'EVENASPH' : 'STANDARD';
       out.lines = [
         `COMM ${e.name.replace(/\s+/g, '_')}`,
         `CURV ${E(g * s.c)}`,
         ...(s.para ? [`PARM 1 ${E(s.f)}`, 'PARM 2 1'] : [`CONI ${E(s.k)}`]),
         ...grooves(s, g),
+        ...asphOut(s, g),
         ...(s.mirror ? ['GLAS MIRROR 0 0 1.5 40 0 0 0 0 0 0'] : glass(e.n, e.abbe)),
       ];
       return out;
@@ -501,6 +512,7 @@
       ...(s.para && { f: s.f }),
       R: c ? 1 / c : 0,
       k: s.k,
+      ...(s.A && { asph: s.A.map(v => σ * v) }),
       t: 0,
       n: s.mirror ? 1 : s.n,
       ...(s.abbe && !s.mirror ? { abbe: s.abbe } : {}),
@@ -1001,10 +1013,18 @@
         )
           warn(`${type} surface${nm ? ` (${nm})` : ''} read as a standard surface`);
         else if (
-          ['EVENASPH', 'TOROIDAL', 'BICONICX', 'BICONIC', 'ODDASPH', 'XASPHERE'].includes(type) &&
-          z.PARM?.some(p => +p[1])
+          type === 'EVENASPH'
+            ? P(1)
+            : ['TOROIDAL', 'BICONICX', 'BICONIC', 'ODDASPH', 'XASPHERE'].includes(type) &&
+              z.PARM?.some(p => +p[1])
         )
-          warn(`higher-order terms of ${type} surfaces ignored`);
+          warn(
+            type === 'EVENASPH'
+              ? `r² term of EVENASPH surfaces ignored`
+              : `higher-order terms of ${type} surfaces ignored`,
+          );
+        const asph =
+          type === 'EVENASPH' ? asphIn([2, 3, 4, 5, 6, 7, 8].map(i => P(i) * f ** (1 - 2 * i))) : null; // (r⁴ … r¹⁶, in mm)
         if (!D3 && (Math.abs(O[outP]) > 1e-9 || Math.abs(ez[outP]) > 1e-12)) out = true;
         const ax = j => [M[0][j], M[1][j], M[2][j]];
         const drawn = v => (D3 ? v : [0, v[inP], v[2]]);
@@ -1023,6 +1043,7 @@
           ...(D3 && { ex: ax(0), ey: ax(1) }),
           c: para ? 0 : get(z, 'CURV') / f,
           k: para ? 0 : get(z, 'CONI'),
+          ...(asph && { A: asph }),
           mirror,
           n,
           abbe,
