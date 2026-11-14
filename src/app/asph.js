@@ -1,22 +1,36 @@
-// asph.js — even-asphere terms per surface (row.asph: A4, A6, … added to the conic's sag) and Optimize, which solves the
-// terms of the surfaces marked Vary for the smallest RMS spot on the last surface over every field and wavelength.
+// asph.js — asphere terms per surface (row.asph { p: Ap }: A1 r + A2 r² + A3 r³ + … added to the conic's sag; even powers
+// from A4, or with Odd orders every power from A3; terms read from a file, A1 or A2, are shown too) and Optimize, which
+// solves the terms (from A3) of the surfaces marked Vary for the smallest RMS spot on the last surface over every field and
+// wavelength.
 // Foci, locks and Stigmatic act on the conic alone: with Stigmatic on, a mirror that images perfectly takes no terms.
 let ak = null; // the open popover: { ri, anchor }
-const ATERMS = 8; // A4 … A18
-/** The terms shown for row r (at least A4 … A10). */
-const asphN = r => Math.max(4, r.asph?.length ?? 0);
+const AMAX = 18; // (the highest power offered)
+/** Row r's terms, { p: a } (zeros hold the terms shown). */
+const asphT = r => Optics.asphTerms(r.asph);
+/** Whether row r has odd orders (any odd power listed, even at zero). */
+const asphOdd = r => Object.keys(asphT(r)).some(p => p % 2);
+/** The powers shown for row r: from A4 by twos (A3 by ones with odd orders) to its highest, at least to A10 (A8), and any
+ *  others it has (A1, A2). */
+function asphP(r) {
+  const T = asphT(r);
+  const odd = asphOdd(r);
+  const top = Math.max(odd ? 8 : 10, ...Object.keys(T).map(Number));
+  const P = new Set(Object.keys(T).map(Number));
+  for (let p = odd ? 3 : 4; p <= top; p += odd ? 1 : 2) P.add(p);
+  return [...P].sort((a, b) => a - b);
+}
 /** Why row ri can't take terms (a reason), or ''. */
 function asphNo(ri) {
   const r = sys.rows[ri];
   if (r.type === 'paraxial') return 'An ideal lens has no surface shape.';
   if (r.oa === 'angle') return 'Not for a segment placed by its normal angle: give its off-axis as a height.';
-  if ($('stig').checked && Optics.stigmatic(S, ri - 1) && !r.asph?.some(v => v))
+  if ($('stig').checked && Optics.stigmatic(S, ri - 1) && !Optics.asphA(r.asph))
     return 'Stigmatic is on and this mirror images perfectly as a pure conic: turn Stigmatic off to add terms.';
   return '';
 }
 /** The Asph cell's label: the number of terms in use, or —. */
 const asphCell = r => {
-  const n = r.asph?.filter(v => v).length;
+  const n = Object.values(asphT(r)).filter(v => v).length;
   return n ? `${n}${r.asphVary ? '*' : ''}` : r.asphVary ? '*' : '—';
 };
 function showAsph(ri, anchor) {
@@ -44,39 +58,61 @@ function renderAsph(msg = '') {
   const r = sys.rows[ak.ri];
   if (!r) return hideAsph();
   const no = asphNo(ak.ri);
-  const n = asphN(r);
+  const P = asphP(r);
+  const T = asphT(r);
+  const odd = asphOdd(r);
+  const base = odd ? 6 : 4; // (the fewest shown)
   const solved = !!sys.rows.at(-2)?.solve?.t;
   $('asph').innerHTML =
-    `<div class="lkH">Asphere terms of ${escHTML(label(ak.ri - 1))}<small>sag = conic + A4 r⁴ + A6 r⁶ + … (mm)</small></div>` +
-    `<div class="aT">${Array.from(
-      { length: n },
-      (_, i) =>
-        `<label>A${2 * i + 4}<input class="aV" data-i="${i}" inputmode="decimal" autocomplete="off" value="${r.asph?.[i] ? fmt(r.asph[i]) : ''}" placeholder="0"${no ? ' disabled' : ''}></label>`,
+    `<div class="lkH">Asphere terms of ${escHTML(label(ak.ri - 1))}<small>sag = conic + ${odd ? 'A3 r³ + A4 r⁴ + A5 r⁵' : 'A4 r⁴ + A6 r⁶'} + … (mm)</small></div>` +
+    `<div class="aT">${P.map(
+      p =>
+        `<label>A${p}<input class="aV" data-p="${p}" inputmode="decimal" autocomplete="off" value="${T[p] ? fmt(T[p]) : ''}" placeholder="0"${no ? ' disabled' : ''}></label>`,
     ).join('')}</div>` +
-    `<div class="aR"><button data-a="more"${n >= ATERMS || no ? ' disabled' : ''}>+ term</button><button data-a="less"${n <= 4 ? ' disabled' : ''}>− term</button>` +
+    `<div class="aR"><button data-a="more"${P.at(-1) >= AMAX || no ? ' disabled' : ''}>+ term</button><button data-a="less"${P.filter(p => p >= 3).length <= base ? ' disabled' : ''}>− term</button>` +
+    `<label title="Odd powers too (A3, A5, …), an extended asphere; off, the even ones from A4"><input type="checkbox" data-a="odd"${odd ? ' checked' : ''}${no ? ' disabled' : ''}> Odd orders</label>` +
     `<label title="Optimize solves this surface's terms"><input type="checkbox" data-a="vary"${r.asphVary ? ' checked' : ''}${no ? ' disabled' : ''}> Vary</label></div>` +
     `<div class="aR"><button data-a="opt" title="Solve the terms of every surface marked Vary for the smallest RMS spot on the last surface, over every field and wavelength">Optimize</button>` +
     `<label title="${solved ? 'The distance into the last surface is solved already' : 'Let the distance into the last surface (the focus) vary too'}"><input type="checkbox" id="aFocus"${$('aFocus')?.checked && !solved ? ' checked' : ''}${solved ? ' disabled' : ''}> and refocus</label></div>` +
     `<div class="lkS" role="status">${escHTML(msg || no)}</div>`;
 }
+/** Set row r's terms to T ({ p: a }), or drop them when they are all zero and as few as an even asphere shows. */
+function setAsph(r, T) {
+  const P = Object.keys(T).map(Number);
+  if (!Object.values(T).some(v => v) && P.every(p => p % 2 === 0 && p >= 4 && p <= 10)) delete r.asph;
+  else r.asph = Object.fromEntries(P.sort((a, b) => a - b).map(p => [p, T[p]]));
+}
 $('asph').oninput = e => {
-  const i = e.target.dataset.i;
-  if (i === undefined) return;
+  const p = e.target.dataset.p;
+  if (p === undefined) return;
   const v = e.target.value.trim() ? +e.target.value : 0;
   e.target.classList.toggle('bad', !isFinite(v));
   if (!isFinite(v)) return;
   const r = sys.rows[ak.ri];
-  const A = (r.asph ??= []);
-  while (A.length <= i) A.push(0);
-  A[i] = v;
-  if (A.length <= 4 && !A.some(x => x)) delete r.asph;
+  setAsph(r, { ...Object.fromEntries(asphP(r).map(q => [q, 0])), ...asphT(r), [p]: v }); // (the terms shown kept)
   update();
   ak.anchor.textContent = asphCell(r);
 };
 $('asph').onchange = e => {
-  if (e.target.dataset.a !== 'vary') return;
-  commit();
+  const a = e.target.dataset.a;
   const r = sys.rows[ak.ri];
+  if (a === 'odd') {
+    commit();
+    const T = { ...Object.fromEntries(asphP(r).map(q => [q, 0])), ...asphT(r) }; // (the terms shown)
+    const top = Math.max(...Object.keys(T));
+    if (e.target.checked) for (let p = 3; p <= top; p += 2) T[p] ??= 0;
+    else for (const p in T) if (p % 2 && !T[p]) delete T[p]; // (odd terms in use stay, shown)
+    setAsph(r, { ...Object.fromEntries(asphP({ asph: T }).map(q => [q, 0])), ...T });
+    update();
+    ak.anchor.textContent = asphCell(r);
+    return renderAsph(
+      !e.target.checked && asphOdd(r)
+        ? 'Odd terms in use are kept: clear them to go back to even orders.'
+        : '',
+    );
+  }
+  if (a !== 'vary') return;
+  commit();
   if (e.target.checked) r.asphVary = true;
   else delete r.asphVary;
   update();
@@ -88,9 +124,12 @@ $('asph').onclick = e => {
   const r = sys.rows[ak.ri];
   if (a === 'more' || a === 'less') {
     commit();
-    const n = asphN(r) + (a === 'more' ? 1 : -1);
-    r.asph = Array.from({ length: n }, (_, i) => r.asph?.[i] ?? 0); // (zeros hold the terms shown)
-    if (n === 4 && !r.asph.some(x => x)) delete r.asph;
+    const P = asphP(r);
+    const T = { ...Object.fromEntries(P.map(q => [q, 0])), ...asphT(r) }; // (zeros hold the terms shown)
+    const top = P.at(-1);
+    if (a === 'more') T[top + (asphOdd(r) ? 1 : 2)] = 0;
+    else delete T[top];
+    setAsph(r, T);
     update();
     ak.anchor.textContent = asphCell(r);
     return renderAsph();
@@ -101,7 +140,7 @@ $('asph').onclick = e => {
 function optimizeAsph() {
   const vary = sys.rows.flatMap((r, ri) =>
     ri && r.asphVary && !asphNo(ri) && !($('stig').checked && Optics.stigmatic(S, ri - 1))
-      ? [{ ri, n: asphN(r) }]
+      ? [{ ri, p: asphP(r).filter(p => p >= 3) }] // (not A1, a cone's tip, nor A2, which the curvature does)
       : [],
   );
   if (!vary.length) return 'Mark a surface Vary first.';

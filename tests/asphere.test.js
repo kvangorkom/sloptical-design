@@ -1,4 +1,4 @@
-// Even aspheres (row.asph: A4 r⁴ + A6 r⁶ + … on the conic's sag): tracing, Zemax and Python I/O, and optimizeAsph.
+// Extended aspheres (row.asph { p: Ap }: A1 r + A2 r² + A3 r³ + … on the conic's sag; an array is the even terms from r⁴): tracing, Zemax and Python I/O, and optimizeAsph.
 // Run: node --test
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
@@ -72,6 +72,50 @@ describe('tracing an asphere', () => {
   });
 });
 
+describe('odd terms (an extended asphere)', () => {
+  test('rays land on the sag, and refract about its normal (finite differences)', () => {
+    const rows = [
+      { t: 10, ap: 10 },
+      surf({ R: 80, k: -0.5, asph: { 1: 2e-4, 3: -4e-6, 4: 1e-7, 5: 3e-9 }, n: 1.6, t: 50 }),
+      surf(),
+    ];
+    const S = O.build(rows);
+    const s = S[0];
+    const z = (x, y) => O.sag(s.c, s.k, x * x + y * y, s.A);
+    for (const [px, py] of [
+      [3, 5],
+      [-7, 2],
+      [0, -9.5],
+    ]) {
+      const [h] = O.trace(S, px, py, 0.5);
+      const [x, y, zz] = O.toL(s, O.add(h.p, s.V, -1));
+      near(z(x, y), zz, 1e-12, 'on the surface');
+      const e = 1e-6;
+      const N = O.unit([(z(x + e, y) - z(x - e, y)) / (2 * e), (z(x, y + e) - z(x, y - e)) / (2 * e), -1]);
+      const D = O.toL(s, O.start(px, py, 0.5, 0).u);
+      const sin = Math.hypot(...O.cross(D, N)); // Snell: n sin θ kept, in the plane of D and N
+      near(1.6 * Math.hypot(...O.cross(O.toL(s, h.u), N)), sin, 1e-8, 'refracted');
+    }
+  });
+
+  test('an axicon (A1 alone) bends every ray by the same angle, and lets the one on its tip through', () => {
+    const rows = [{ t: 10, ap: 10 }, surf({ asph: { 1: 0.05 }, n: 1.5, t: 0 }), surf({ t: 100 }), surf()];
+    const S = O.build(rows);
+    const dir = y => O.trace(S, 0, y, 0).at(-1).u;
+    const a = Math.atan2(dir(2)[1], dir(2)[2]);
+    for (const y of [1, 5, 9.5]) near(Math.atan2(dir(y)[1], dir(y)[2]), a, 1e-12, `at ${y}`);
+    for (const y of [-1, -9]) near(Math.atan2(dir(y)[1], dir(y)[2]), -a, 1e-12, `at ${y}`);
+    assert.ok(a < -0.02, `toward the axis: ${a}`);
+    assert.deepEqual(dir(0), [0, 0, 1]);
+  });
+
+  test('the first saved form, [A4, A6, …], traces as { 4: A4, 6: A6 }', () => {
+    const a = O.build(lens([2e-6, -3e-9]));
+    const b = O.build(lens({ 4: 2e-6, 6: -3e-9 }));
+    assert.deepEqual(O.trace(b, 0, 9, 1), O.trace(a, 0, 9, 1));
+  });
+});
+
 describe('asphere I/O', () => {
   test('Zemax: written as EVENASPH and read back, tracing the same', () => {
     const rows = lens([2e-6, -3e-9, 1e-12]);
@@ -79,10 +123,40 @@ describe('asphere I/O', () => {
     assert.match(txt, /TYPE EVENASPH/);
     const im = O.fromZemax(txt);
     const r = im.rows.find(q => q.asph);
-    [2e-6, -3e-9, 1e-12].forEach((v, i) => near(r.asph[i], v, Math.abs(v) * 1e-12));
+    [2e-6, -3e-9, 1e-12].forEach((v, i) => near(r.asph[2 * i + 4], v, Math.abs(v) * 1e-12));
     const a = O.trace(O.build(rows), 0, 10, 1).at(-1).p;
     const b = O.trace(O.build(im.rows), 0, 10, 1).at(-1).p;
     near(Math.hypot(...O.add(a, b, -1)), 0, 1e-9);
+  });
+
+  test('Zemax: odd terms written as ODDASPHE (PARM i the rⁱ term) and read back; an r² term kept', () => {
+    for (const asph of [
+      { 1: 1e-3, 2: 1e-4, 3: -2e-5, 4: 2e-6, 7: 1e-11 },
+      { 2: 1e-4, 4: 2e-6 },
+    ]) {
+      const rows = lens(asph);
+      const txt = O.zemax(rows, { fields: [0, 1] });
+      assert.match(
+        txt,
+        asph[1] ? /TYPE ODDASPHE[^]*PARM 7 / : /TYPE EVENASPH\r\n(?:.*\r\n){3}  PARM 1 [^]*PARM 2 /,
+      );
+      const r = O.fromZemax(txt).rows.find(q => q.asph);
+      assert.deepEqual(Object.keys(r.asph), Object.keys(asph));
+      for (const p in asph) near(r.asph[p], asph[p], Math.abs(asph[p]) * 1e-12, `A${p}`);
+    }
+    const inches = O.zemax(lens({ 3: 1 }), {})
+      .replace(/PARM 3 \S+/, 'PARM 3 1e-5')
+      .replace('UNIT MM', 'UNIT IN');
+    near(O.fromZemax(inches).rows.find(q => q.asph).asph[3], 1e-5 / 25.4 ** 2, 1e-20, 'the r³ term, in mm');
+  });
+
+  test('optiland scripts carry odd terms (odd_asphere, from r); batoid refuses them', () => {
+    const rows = lens({ 3: 1e-5, 4: 2e-6 });
+    assert.match(
+      O.toPython(rows, 'optiland'),
+      /ODD = \{0: \[0\.0, 0\.0, 0\.00001, 0\.000002\]\}[^]*odd_asphere/,
+    );
+    assert.match(O.toPython(rows, 'batoid'), /batoid has no odd asphere/);
   });
 
   test('batoid and optiland scripts carry the terms from r² on', () => {
@@ -99,7 +173,7 @@ describe('optimizeAsph', () => {
     assert.equal(JSON.stringify(rows), keep);
     assert.ok(o.before > 0.05, `before ${o.before}`);
     assert.ok(o.after < 1e-9, `after ${o.after}`);
-    assert.equal(o.rows[1].asph.length, 4);
+    assert.deepEqual(Object.keys(o.rows[1].asph), ['4', '6', '8', '10']);
   });
 
   test('over fields and wavelengths it lowers the RMS spot (colour remains)', () => {
@@ -111,6 +185,15 @@ describe('optimizeAsph', () => {
       refocus: true,
     });
     assert.ok(o.after < 0.8 * o.before, `${o.before} → ${o.after}`);
+  });
+
+  test('odd powers as well, by power: a singlet focused better than by even terms alone', () => {
+    const run = p =>
+      O.optimizeAsph(lens(null), { vary: [{ ri: 1, p }], fields: [0, 3], lambda: 0.55, refocus: true });
+    const even = run([4, 6]);
+    const odd = run([3, 4, 5, 6]);
+    assert.deepEqual(Object.keys(odd.rows[1].asph), ['3', '4', '5', '6']);
+    assert.ok(odd.after < even.after, `${even.after} → ${odd.after}`);
   });
 
   test('after a grating each wavelength is its own spot: the spectrum is kept, not squeezed', () => {

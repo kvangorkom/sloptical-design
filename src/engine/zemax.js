@@ -23,18 +23,22 @@
     trace,
     start,
     inFocus,
+    asphA,
+    asphRow,
   } = Optics;
 
   /** A grating's lines for a .zmx (a Diffraction Grating surface: lines/µm, then the order, which changes sign with the
    *  surface's y, g = −1 in a flipped frame). Its grooves lie along the surface's x (a `groove` turn isn't written). */
-  /** An even asphere's terms (EVENASPH: PARM 1 the r² term, unused here; 2… r⁴ …), in the frame's sign g. */
-  const asphOut = (s, g) =>
-    s.A && !s.gk ? ['PARM 1 0', ...s.A.map((v, i) => `PARM ${i + 2} ${(g * v).toExponential(15)}`)] : [];
-  /** Asphere terms read: trailing zeros dropped; null when none. */
-  const asphIn = A => {
-    const a = A.map(v => v || 0);
-    while (a.length && !a.at(-1)) a.pop();
-    return a.length ? a : null;
+  /** An asphere's .zmx type: EVENASPH (PARM i the r²ⁱ term) when its powers are all even, else ODDASPHE (PARM i the rⁱ
+   *  term; OpticStudio's has eight, to r⁸). */
+  const asphType = s => (s.A.some((a, p) => a && p % 2) ? 'ODDASPHE' : 'EVENASPH');
+  /** Its terms, in the frame's sign g. */
+  const asphOut = (s, g) => {
+    if (!s.A || s.gk) return [];
+    const odd = asphType(s) === 'ODDASPHE';
+    return s.A.flatMap((a, p) =>
+      p && (odd || p % 2 === 0) ? [`PARM ${odd ? p : p / 2} ${(g * a).toExponential(15)}`] : [],
+    );
   };
   const grooves = (s, g) => (s.gk ? [`PARM 1 ${s.lines * 1e-3}`, `PARM 2 ${g * (s.order ?? 1)}`] : []);
 
@@ -64,7 +68,7 @@
       ...S.map((s, i, _, g = σ, __ = s.mirror && (σ = -σ)) => ({
         V: s.V,
         ez: s.ez.map(v => g * v),
-        type: s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : s.A ? 'EVENASPH' : 'STANDARD',
+        type: s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : s.A ? asphType(s) : 'STANDARD',
         lines: [
           `COMM ${(s.name || 'S' + (i + 1)).replace(/\s+/g, '_')}`,
           `CURV ${E(g * s.c)}`,
@@ -234,7 +238,7 @@
         Z: ez.map(v => g * v),
       };
       if (!s) return { ...out, type: 'STANDARD', lines: e.plain };
-      out.type = s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : s.A ? 'EVENASPH' : 'STANDARD';
+      out.type = s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : s.A ? asphType(s) : 'STANDARD';
       out.lines = [
         `COMM ${e.name.replace(/\s+/g, '_')}`,
         `CURV ${E(g * s.c)}`,
@@ -512,7 +516,7 @@
       ...(s.para && { f: s.f }),
       R: c ? 1 / c : 0,
       k: s.k,
-      ...(s.A && { asph: s.A.map(v => σ * v) }),
+      ...(s.A && { asph: asphRow(s.A, σ) }),
       t: 0,
       n: s.mirror ? 1 : s.n,
       ...(s.abbe && !s.mirror ? { abbe: s.abbe } : {}),
@@ -1004,6 +1008,7 @@
             'TOROIDAL',
             'BICONICX',
             'BICONIC',
+            'ODDASPHE',
             'ODDASPH',
             'XASPHERE',
             'BIRE__IN',
@@ -1012,19 +1017,17 @@
           ].includes(type)
         )
           warn(`${type} surface${nm ? ` (${nm})` : ''} read as a standard surface`);
-        else if (
-          type === 'EVENASPH'
-            ? P(1)
-            : ['TOROIDAL', 'BICONICX', 'BICONIC', 'ODDASPH', 'XASPHERE'].includes(type) &&
-              z.PARM?.some(p => +p[1])
-        )
-          warn(
-            type === 'EVENASPH'
-              ? `r² term of EVENASPH surfaces ignored`
-              : `higher-order terms of ${type} surfaces ignored`,
-          );
+        else if (['TOROIDAL', 'BICONICX', 'BICONIC', 'XASPHERE'].includes(type) && z.PARM?.some(p => +p[1]))
+          warn(`higher-order terms of ${type} surfaces ignored`);
+        const odd = type === 'ODDASPHE' || type === 'ODDASPH';
+        // the terms by power, in mm: EVENASPH's PARM i is the r²ⁱ term, ODDASPHE's the rⁱ term
         const asph =
-          type === 'EVENASPH' ? asphIn([2, 3, 4, 5, 6, 7, 8].map(i => P(i) * f ** (1 - 2 * i))) : null; // (r⁴ … r¹⁶, in mm)
+          (type === 'EVENASPH' || odd) &&
+          asphA(
+            Object.fromEntries(
+              [1, 2, 3, 4, 5, 6, 7, 8].map(i => [odd ? i : 2 * i, P(i) * f ** (1 - (odd ? i : 2 * i))]),
+            ),
+          );
         if (!D3 && (Math.abs(O[outP]) > 1e-9 || Math.abs(ez[outP]) > 1e-12)) out = true;
         const ax = j => [M[0][j], M[1][j], M[2][j]];
         const drawn = v => (D3 ? v : [0, v[inP], v[2]]);

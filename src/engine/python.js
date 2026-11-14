@@ -49,7 +49,19 @@
     const gratings = S.flatMap((s, i) =>
       s.gk ? [`${i}: (${py(1e3 / s.lines)}, ${s.order ?? 1}, ${py(((s.groove || 0) * Math.PI) / 180)})`] : [],
     );
-    const asph = S.flatMap((s, i) => (s.A ? [`${i}: [0.0, ${s.A.map(py).join(', ')}]`] : [])); // (as optiland: from r²)
+    // aspheres as optiland takes them: even (every power even) from r², else odd from r
+    const oddA = s => s.A?.some((a, p) => a && p % 2);
+    const pa = a => (a ? py(a) : '0.0');
+    const asph = S.flatMap((s, i) =>
+      s.A && !oddA(s)
+        ? [
+            `${i}: [${s.A.filter((_, p) => p && p % 2 === 0)
+              .map(pa)
+              .join(', ')}]`,
+          ]
+        : [],
+    );
+    const odd = S.flatMap((s, i) => (oddA(s) ? [`${i}: [${s.A.slice(1).map(pa).join(', ')}]`] : []));
     const beam = rows[0].R || 0;
     const doc =
       lib === 'batoid'
@@ -104,11 +116,20 @@ GRATINGS = {${gratings.join(', ')}}
 ASPH = {${asph.join(', ')}}
 `
         : ''
+    }${
+      odd.length
+        ? `
+# odd (extended) aspheres, by their place in SURFACES: sag terms for r, r², r³, … added to the conic's
+ODD = {${odd.join(', ')}}
+`
+        : ''
     }`;
     const batoid = `
 
 def surface(R, k, coefs=None):
     if coefs:
+        if coefs[0]:
+            raise NotImplementedError("batoid's Asphere has no r² term")
         return batoid.Asphere(R, k, coefs[1:])  # (batoid's start at r⁴)
     if R == 0:
         return batoid.Plane()
@@ -122,7 +143,13 @@ def surface(R, k, coefs=None):
 def build():
     """The system as a batoid CompoundOptic, traced in the order listed."""
     items = []
-    for i, (name, kind, ${three ? 'V, ROT' : 'y, z, rx'}, R, k, n1, n2) in enumerate(SURFACES):
+    for i, (name, kind, ${three ? 'V, ROT' : 'y, z, rx'}, R, k, n1, n2) in enumerate(SURFACES):${
+      odd.length
+        ? `
+        if i in ODD:
+            raise NotImplementedError(f"{name}: batoid has no odd asphere (export for optiland instead)")`
+        : ''
+    }
         kw = dict(name=name, surface=surface(R, k${asph.length ? ', ASPH.get(i)' : ''}), coordSys=batoid.CoordSys(${three ? 'origin=list(V), rot=np.array(ROT)' : 'origin=[0.0, y, z], rot=batoid.RotX(rx)'}),
                   inMedium=batoid.ConstMedium(n1), outMedium=batoid.ConstMedium(n2))
         items.append({"mirror": batoid.Mirror, "image": batoid.Detector}.get(kind, batoid.RefractiveInterface)(**kw))
@@ -183,6 +210,12 @@ def build():
                 ? `
         if i - 2 in ASPH:
             kw.update(surface_type="even_asphere", coefficients=ASPH[i - 2])`
+                : ''
+            }${
+              odd.length
+                ? `
+        if i - 2 in ODD:
+            kw.update(surface_type="odd_asphere", coefficients=ODD[i - 2])`
                 : ''
             }
         op.surfaces.add(**kw)

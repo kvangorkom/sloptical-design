@@ -18,7 +18,8 @@
 //     can reach. Such a segment is described from its own tangent plane rather than the parent's (see segPoint).
 //   • Sag z = c r² / (1 + √(1 − (1+k) c² r²)), c = 1/R (R=0 ⇒ flat). R>0 puts the centre of curvature
 //     downstream of the incoming light (Zemax convention while light travels +z).
-//   • `asph` [A4, A6, …] adds A4 r⁴ + A6 r⁶ + … to the sag (an even asphere, about the parent's axis; not with oa 'angle').
+//   • `asph` { p: Ap } adds A1 r + A2 r² + A3 r³ + … to the sag (an extended asphere, odd and even powers, about the
+//     parent's axis; not with oa 'angle'); an array [A4, A6, …] (as first saved) is the even terms from r⁴.
 //     Rays then meet it by Newton's method from the conic's root. Foci, locks and Stigmatic act on the conic alone.
 //   • `n` is the index after a refracting surface. Mirrors keep the index. `ap` > 0 vignettes rays: a round aperture of
 //     that radius about the segment centre, or with `apX` > 0 a rectangular one, half-widths apX along the surface's x
@@ -62,6 +63,7 @@
     roots,
     sag,
     dsag,
+    asphA,
   } = Optics;
 
   /** Whether a design uses the third dimension (a tiltY or clock, a grating whose turned grooves send the light out of the
@@ -236,7 +238,7 @@
       const pv = r.pivot;
       const ref = pv ? pv.ref : r.tilt;
       const seg = r.oa === 'angle';
-      const A = !seg && !para && r.asph?.some(v => v) ? r.asph : null; // (asphere terms)
+      const A = !seg && !para ? asphA(r.asph) : null; // (asphere terms, by power)
       const [yM, zM] = seg ? (c ? atAngle(c, r.k, r.d) : [0, 0]) : [r.d, sag(c, r.k, r.d * r.d, A)]; // the segment centre, local
       const at = pv?.at;
       const three = r.tiltY || r.clock || fx[0] !== 1 || fx[1] !== 0 || fx[2] !== 0;

@@ -1403,9 +1403,9 @@ describe('Zemax import (fromZemax)', () => {
     near(im.rows[0].ap, 12.7, 1e-12, 'ENPD in inches');
     assert.equal(im.lambda, 0.6328);
     assert.deepEqual(im.warnings, []);
-    near(Math.abs(im.rows[2].asph[0]), 1e-5 / 25.4 ** 3, 1e-20, 'the r⁴ term, in mm');
+    near(Math.abs(im.rows[2].asph[4]), 1e-5 / 25.4 ** 3, 1e-20, 'the r⁴ term, in mm');
     assert.equal(
-      Math.sign(im.rows[2].asph[0]),
+      Math.sign(im.rows[2].asph[4]),
       Math.sign(im.rows[2].R),
       'turned with its frame, as the curvature is',
     );

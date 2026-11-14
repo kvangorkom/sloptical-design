@@ -4,6 +4,9 @@
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(engineSolves)); // (extensions' worker rebuilds the engine from these)
   ('use strict');
   const {
+    asphTerms,
+    asphA,
+    asphRow,
     add,
     cross,
     dot,
@@ -578,7 +581,8 @@
 
   /** Asphere terms (and, with refocus, the distance into the last surface) that minimise the RMS spot on the last surface
    *  over every field and wavelength, each about its own centroid (so a spectrum or lateral colour is kept). Damped least
-   *  squares (Levenberg–Marquardt) on hexapolar pupil rays. vary: [{ ri, n }], row ri's first n terms (A4, A6, …). Rays
+   *  squares (Levenberg–Marquardt) on hexapolar pupil rays. vary: [{ ri, p }], row ri's terms of powers p (e.g. [3, 4, 5]),
+   *  or [{ ri, n }], its first n even ones (A4, A6, …). Rays
    *  lost at the start are left out; a step that loses one is refused. Leaves rows as they are; returns { rows, before,
    *  after } (RMS radius, mm). */
   function optimizeAsph(rows, { vary, fields = [0], lambdas, lambda = 0.55, refocus = false, iters = 60 }) {
@@ -607,19 +611,16 @@
       );
       return Math.max(...rs.map(r => Math.hypot(r.loc[0], r.loc[1] + (s.seg ? 0 : s.d))), 1e-3);
     });
-    const keys = vary.flatMap(({ ri, n }, v) =>
-      Array.from({ length: n }, (_, i) => ({ ri, i, sc: h[v] ** (2 * i + 4) })),
+    for (const { ri } of vary) R[ri].asph = asphTerms(R[ri].asph); // (as { p: a })
+    const keys = vary.flatMap(({ ri, p, n }, v) =>
+      (p ?? Array.from({ length: n }, (_, i) => 2 * i + 4)).map(p => ({ ri, p, sc: h[v] ** p })),
     );
     const get = () => [
-      ...keys.map(({ ri, i, sc }) => (R[ri].asph?.[i] ?? 0) * sc),
+      ...keys.map(({ ri, p, sc }) => (R[ri].asph[p] ?? 0) * sc),
       ...(refocus ? [R[last].t] : []),
     ];
     const set = x => {
-      keys.forEach(({ ri, i, sc }, m) => {
-        const A = (R[ri].asph ??= []);
-        while (A.length <= i) A.push(0);
-        A[i] = x[m] / sc;
-      });
+      keys.forEach(({ ri, p, sc }, m) => (R[ri].asph[p] = x[m] / sc));
       if (refocus) R[last].t = x.at(-1);
     };
     // each field and wavelength about its own centroid: where a wavelength lands is the design's (a grating's spectrum,
@@ -680,11 +681,11 @@
       if (!ok) break;
     }
     set(x);
-    R.forEach(q => {
-      if (!q.asph) return;
-      while (q.asph.length && !q.asph.at(-1)) q.asph.pop(); // (no trailing zero terms)
-      if (!q.asph.length) delete q.asph;
-    });
+    for (const { ri } of vary) {
+      const q = R[ri];
+      q.asph = asphRow(asphA(q.asph)); // (no zero terms)
+      if (!q.asph) delete q.asph;
+    }
     return { rows: R, before, after: rms(r) };
   }
   /** Solve the small dense system M x = b (Gaussian elimination, partial pivoting). */

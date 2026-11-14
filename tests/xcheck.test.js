@@ -148,6 +148,18 @@ const DESIGNS = {
       {},
     ),
   },
+  'Odd aspheric singlet (optiland: batoid has none)': {
+    only: 'optiland',
+    lambda: 0.55,
+    fields: [0, 2],
+    wfe: true,
+    rows: rows(
+      { t: 0, ap: 12.5 },
+      { R: 60, t: 8, n: 1.5168, asph: { 3: 2e-6, 4: -8e-8, 5: -3e-9, 6: 1e-10 } },
+      { R: -400, t: 96.76, solve: { t: { type: 'focus' } } },
+      {},
+    ),
+  },
   'Off-axis aspheric mirror': {
     lambda: 0.55,
     fields: [0, 0.3],
@@ -227,7 +239,7 @@ describe(
   { skip: skip('batoid') },
   () => {
     Object.values(DESIGNS).forEach(d => O.applySolves(d.rows)); // (focus solves: the image where the beam focuses)
-    const list = Object.entries(DESIGNS);
+    const list = Object.entries(DESIGNS).filter(([, d]) => d.only !== 'optiland');
     const reqs = list.map(([name, d], i) => {
       const file = path.join(TMP, `b${i}.py`);
       fs.writeFileSync(file, O.toPython(d.rows, 'batoid', { fields: d.fields, lambda: d.lambda }));

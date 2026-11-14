@@ -15,7 +15,7 @@ function renderTable() {
       .map(([, h, tip]) => `<th title="${tip}">${h}</th>`)
       .join('') +
     '<th class="l" title="Pin a focus of the parent conic to a point, and choose which values vary to hold it">Foci</th>' +
-    '<th class="l" title="Even-asphere terms (A4 r⁴ + A6 r⁶ + …) added to the conic, and Optimize (* : varied by it)">Asph</th>' +
+    '<th class="l" title="Asphere terms (A4 r⁴ + A6 r⁶ + …, or with odd orders A3 r³ + A4 r⁴ + …) added to the conic, and Optimize (* : varied by it)">Asph</th>' +
     '<th title="Show where this plane is re-imaged through the system (in the pupil row: the entrance pupil)">Images</th><th></th></tr></thead><tbody>' +
     sys.rows
       .map(

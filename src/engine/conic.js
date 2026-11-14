@@ -1,25 +1,54 @@
 // conic.js — Conic surfaces: sag, ray–conic intersection, off-axis segments, foci, and outlines for drawing.
 //
 // A surface is described in its own local frame (see trace.js for how frames are placed). Sag:
-//   z = c r² / (1 + √(1 − (1 + k) c² r²)) + A4 r⁴ + A6 r⁶ + …,  c = 1/R (R = 0: flat). The polynomial terms (A, a row's
-//   `asph`: an even asphere) are optional; the conic alone (the parent, with its foci) is what has a closed form.
+//   z = c r² / (1 + √(1 − (1 + k) c² r²)) + A1 r + A2 r² + A3 r³ + …,  c = 1/R (R = 0: flat). The polynomial terms (A, from
+//   a row's `asph`: an extended asphere, odd and even powers) are optional; the conic alone (the parent, with its foci) is
+//   what has a closed form.
 
 (function engineConic(Optics) {
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(engineConic)); // (extensions' worker rebuilds the engine from these)
   ('use strict');
   const { add, dot, toL, toW } = Optics;
 
-  /** Sag at r² = r2; A: the asphere terms [A4, A6, …] (optional). */
+  /** Sag at r² = r2; A: the asphere terms by power, A[p] the r^p coefficient (optional; see asphA). */
   const sag = (c, k, r2, A) => {
     let z = (c * r2) / (1 + Math.sqrt(1 - (1 + k) * c * c * r2));
-    if (A) for (let i = 0, p = r2 * r2; i < A.length; i++, p *= r2) z += A[i] * p;
+    if (A) for (let p = 1, r = Math.sqrt(r2), q = r; p < A.length; p++, q *= r) z += A[p] * q;
     return z;
   };
-  /** dz/d(r²) of sag (for the normal of an asphere: ∝ (2x z', 2y z', −1)). */
+  /** dz/d(r²) of sag (for the normal of an asphere: ∝ (2x z', 2y z', −1)). The r term's is A1 / 2r: at the vertex (a
+   *  cone's tip, where the surface has no normal) it is left out, so the normal there is the axis. */
   const dsag = (c, k, r2, A) => {
     let d = c / (2 * Math.sqrt(1 - (1 + k) * c * c * r2));
-    if (A) for (let i = 0, p = r2; i < A.length; i++, p *= r2) d += (i + 2) * A[i] * p;
+    if (A) {
+      const r = Math.sqrt(r2);
+      if (A[1] && r) d += A[1] / (2 * r);
+      for (let p = 2, q = 1; p < A.length; p++, q *= r) d += (p * A[p] * q) / 2;
+    }
     return d;
+  };
+  /** A row's asphere terms, { p: a } (zeros kept: they hold the terms a table shows). row.asph is that, or (as first saved,
+   *  an even asphere) [A4, A6, …]. */
+  const asphTerms = asph =>
+    Array.isArray(asph)
+      ? Object.fromEntries(asph.map((a, i) => [2 * i + 4, +a || 0]))
+      : Object.fromEntries(
+          Object.entries(asph ?? {})
+            .filter(([p]) => Number.isInteger(+p) && +p >= 1)
+            .map(([p, a]) => [+p, +a || 0]),
+        );
+  /** The same by power: A[p] the r^p coefficient (A[0] unused), as sag takes them; null when every term is zero. */
+  function asphA(asph) {
+    const T = Object.entries(asphTerms(asph)).filter(([, a]) => a);
+    if (!T.length) return null;
+    const A = Array(Math.max(...T.map(([p]) => +p)) + 1).fill(0);
+    for (const [p, a] of T) A[p] = a;
+    return A;
+  }
+  /** And back to a row's: { p: a } of A's nonzero terms, each times g; undefined when none. */
+  const asphRow = (A, g = 1) => {
+    const T = (A ?? []).flatMap((a, p) => (a && p ? [[p, g * a]] : []));
+    return T.length ? Object.fromEntries(T) : undefined;
   };
 
   /** Where the line P + τD (local coordinates) meets the conic F = c(x²+y²+Kz²) − 2z = 0, K = 1 + k: the finite roots τ of
@@ -235,6 +264,9 @@
   Object.assign(Optics, {
     sag,
     dsag,
+    asphTerms,
+    asphA,
+    asphRow,
     roots,
     atAngle,
     angleAt,
