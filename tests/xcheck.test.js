@@ -160,6 +160,17 @@ const DESIGNS = {
       {},
     ),
   },
+  'Tilted toroidal mirror (optiland: batoid has none)': {
+    only: 'optiland',
+    lambda: 0.55,
+    fields: [0, 0.4],
+    wfe: true,
+    rows: rows(
+      { t: 300, ap: 15 },
+      mirror({ R: -400, Rx: -380, k: -0.3, tilt: 8, asph: { 4: 2e-9, 6: -1e-13 }, t: -190 }),
+      {},
+    ),
+  },
   'Off-axis aspheric mirror': {
     lambda: 0.55,
     fields: [0, 0.3],

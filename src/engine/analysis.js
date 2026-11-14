@@ -286,11 +286,11 @@
 
   /** Whether curved mirror i (0-based) images perfectly (null when it isn't a curved mirror): one of its foci sits on the focus of
    *  the beam arriving at it (it then images that point on its other focus, at infinity for a paraboloid), or, in a collimated
-   *  beam, it is a paraboloid whose axis is parallel to the beam. Geometry only; locks don't matter. Asphere terms: never. */
+   *  beam, it is a paraboloid whose axis is parallel to the beam. Geometry only; locks don't matter. Asphere terms or a toroid: never. */
   function stigmatic(S, i, tol = 1e-7) {
     const s = S[i];
     if (!s?.mirror || !s.c) return null;
-    if (s.A) return false;
+    if (s.A || s.tor) return false;
     const fin = inFocus(S, i);
     if (fin) {
       const L = Math.hypot(...add(fin, s.P, -1)) + Math.abs(1 / s.c);

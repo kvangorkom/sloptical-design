@@ -579,13 +579,18 @@
     return { keep, zero, spare };
   }
 
-  /** Asphere terms (and, with refocus, the distance into the last surface) that minimise the RMS spot on the last surface
-   *  over every field and wavelength, each about its own centroid (so a spectrum or lateral colour is kept). Damped least
-   *  squares (Levenberg–Marquardt) on hexapolar pupil rays. vary: [{ ri, p }], row ri's terms of powers p (e.g. [3, 4, 5]),
-   *  or [{ ri, n }], its first n even ones (A4, A6, …). Rays
-   *  lost at the start are left out; a step that loses one is refused. Leaves rows as they are; returns { rows, before,
-   *  after } (RMS radius, mm). */
-  function optimizeAsph(rows, { vary, fields = [0], lambdas, lambda = 0.55, refocus = false, iters = 60 }) {
+  /** Asphere terms, a toroid's radius of rotation (and, with refocus, the distance into the last surface) that minimise
+   *  the RMS spot on the last surface over every field and wavelength, each about its own centroid (so a spectrum or
+   *  lateral colour is kept). Damped least squares (Levenberg–Marquardt) on hexapolar pupil rays. vary: [{ ri, p, rx }],
+   *  row ri's terms of powers p (e.g. [3, 4, 5]; a toroid's are its y–z curve's), or { ri, n } its first n even ones
+   *  (A4, A6, …); rx: its radius of rotation too (a toroid's: varied as the curvature 1/Rx, which passes through 0, flat
+   *  across). hold: the axis ray's path is kept (each varied surface's slope where it lands; see below), so the surfaces
+   *  after, and the focal plane, don't move (with refocus, but along the beam). Rays lost at the start are left out; a step that loses one is refused. Leaves rows as they are; returns
+   *  { rows, before, after } (RMS radius, mm). */
+  function optimizeAsph(
+    rows,
+    { vary, fields = [0], lambdas, lambda = 0.55, refocus = false, hold = false, iters = 60 },
+  ) {
     const R = structuredClone(rows);
     const S0 = build(R);
     if (S0.dp) throw new Error('not for a double pass');
@@ -611,16 +616,44 @@
       );
       return Math.max(...rs.map(r => Math.hypot(r.loc[0], r.loc[1] + (s.seg ? 0 : s.d))), 1e-3);
     });
-    for (const { ri } of vary) R[ri].asph = asphTerms(R[ri].asph); // (as { p: a })
-    const keys = vary.flatMap(({ ri, p, n }, v) =>
-      (p ?? Array.from({ length: n }, (_, i) => 2 * i + 4)).map(p => ({ ri, p, sc: h[v] ** p })),
-    );
+    for (const { ri, rx } of vary) {
+      if (rx && typeof R[ri].Rx !== 'number') throw new Error(`surface ${ri} is not a toroid`);
+      R[ri].asph = asphTerms(R[ri].asph); // (as { p: a })
+    }
+    // each scaled as the sag it adds at the beam's edge there: aₚ hᵖ, and (1/Rx) h²
+    const keys = vary.flatMap(({ ri, p, n, rx }, v) => [
+      ...(p ?? Array.from({ length: n ?? 0 }, (_, i) => 2 * i + 4)).map(p => ({ ri, p, sc: h[v] ** p })),
+      ...(rx ? [{ ri, rx, sc: h[v] ** 2 }] : []),
+    ]);
+    // hold: each surface keeps its slope where the axis ray meets it (y = d, the segment's centre), so the ray takes the
+    // same path and every surface after it (the focal plane among them) stays where it is; otherwise terms on an
+    // off-axis segment tilt it there and re-aim everything after. Its lowest varied power q is solved from the others:
+    // Σ p aₚ |d|ᵖ⁻¹ kept as it was. (Its sag there, and a toroid's Rx, don't move the ray: the segment's centre is put on
+    // it, and across, in x, it has no slope.)
+    const dep = new Map(); // the solved key → { ks: the others, w: p → the slope per unit term, g: Σ to keep }
+    if (hold)
+      for (const { ri } of vary) {
+        const d = Math.abs(S0[ri - 1].d);
+        const ks = keys.filter(k => k.ri === ri && !k.rx);
+        if (!d || !ks.length) continue;
+        const q = ks.reduce((a, b) => (b.p < a.p ? b : a));
+        const w = p => p * d ** (p - 1);
+        const g = ks.reduce((t, k) => t + w(k.p) * (R[ri].asph[k.p] ?? 0), 0);
+        dep.set(q, { ks: ks.filter(k => k !== q), w, g });
+      }
+    const free = keys.filter(k => !dep.has(k));
     const get = () => [
-      ...keys.map(({ ri, p, sc }) => (R[ri].asph[p] ?? 0) * sc),
+      ...free.map(({ ri, p, rx, sc }) => (rx ? (R[ri].Rx ? 1 / R[ri].Rx : 0) : (R[ri].asph[p] ?? 0)) * sc),
       ...(refocus ? [R[last].t] : []),
     ];
     const set = x => {
-      keys.forEach(({ ri, p, sc }, m) => (R[ri].asph[p] = x[m] / sc));
+      free.forEach(({ ri, p, rx, sc }, m) => {
+        if (!rx) return void (R[ri].asph[p] = x[m] / sc);
+        const cx = x[m] / sc;
+        R[ri].Rx = cx ? 1 / cx : 0;
+      });
+      for (const [q, { ks, w, g }] of dep)
+        R[q.ri].asph[q.p] = (g - ks.reduce((t, k) => t + w(k.p) * R[k.ri].asph[k.p], 0)) / w(q.p);
       if (refocus) R[last].t = x.at(-1);
     };
     // each field and wavelength about its own centroid: where a wavelength lands is the design's (a grating's spectrum,

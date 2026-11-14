@@ -21,6 +21,9 @@
 //   • `asph` { p: Ap } adds A1 r + A2 r² + A3 r³ + … to the sag (an extended asphere, odd and even powers, about the
 //     parent's axis; not with oa 'angle'); an array [A4, A6, …] (as first saved) is the even terms from r⁴.
 //     Rays then meet it by Newton's method from the conic's root. Foci, locks and Stigmatic act on the conic alone.
+//   • `Rx` makes it a toroid, as Zemax's Toroidal surface: R, k and asph (in y alone) are the y–z curve, swept about an
+//     axis parallel to the surface's y at Rx from the vertex (its radius of rotation, the curvature across, in x;
+//     0: none, a cylinder along x). Met the same way; R alone acts in the solves, as on any surface.
 //   • `n` is the index after a refracting surface. Mirrors keep the index. `ap` > 0 vignettes rays: a round aperture of
 //     that radius about the segment centre, or with `apX` > 0 a rectangular one, half-widths apX along the surface's x
 //     and ap along its y.
@@ -62,7 +65,8 @@
     atAngle,
     roots,
     sag,
-    dsag,
+    sagXY,
+    slopeXY,
     asphA,
   } = Optics;
 
@@ -78,15 +82,15 @@
         [r.lock?.f1, r.lock?.f2].some(t => t?.p?.length === 3),
     );
 
-  /** Where the line P + τD (local) meets asphere s: Newton's method on sag(x² + y²) − z from τ (the conic's root). NaN if it
-   *  doesn't converge (the line misses, or leaves the conic's domain). */
+  /** Where the line P + τD (local) meets asphere or toroid s: Newton's method on sagXY(x, y) − z from τ (the conic's
+   *  root). NaN if it doesn't converge (the line misses, or leaves the surface's domain). */
   function onAsphere(s, P, D, τ) {
     for (let it = 0; it < 40; it++) {
       const x = P[0] + D[0] * τ;
       const y = P[1] + D[1] * τ;
-      const r2 = x * x + y * y;
-      const F = sag(s.c, s.k, r2, s.A) - P[2] - D[2] * τ;
-      const dτ = F / (2 * dsag(s.c, s.k, r2, s.A) * (x * D[0] + y * D[1]) - D[2]);
+      const F = sagXY(s, x, y) - P[2] - D[2] * τ;
+      const [zx, zy] = slopeXY(s, x, y);
+      const dτ = F / (zx * D[0] + zy * D[1] - D[2]);
       if (!isFinite(dτ)) return NaN;
       τ -= dτ;
       if (Math.abs(dτ) < 1e-13 * (1 + Math.abs(τ))) return τ;
@@ -111,14 +115,14 @@
     const far = τ => (isFinite(s.zM) ? Math.hypot(...add(add(P, D, τ), M, -1)) : Math.abs(τ));
     if (!ts.length) return null;
     let τ = ts.reduce((a, b) => (far(b) < far(a) ? b : a));
-    if (s.A && !isFinite((τ = onAsphere(s, P, D, τ)))) return null;
+    const free = s.A || s.tor; // (not a conic alone)
+    if (free && !isFinite((τ = onAsphere(s, P, D, τ)))) return null;
     const L = add(P, D, τ);
     const loc = s.seg ? [L[0], (L[1] - s.d) * s.tg[1] + (L[2] - s.zM) * s.tg[2]] : [L[0], L[1] - s.d];
     const out = s.apX > 0 ? Math.abs(loc[0]) > s.apX || Math.abs(loc[1]) > s.ap : Math.hypot(...loc) > s.ap;
     if ((s.ap > 0 && out) || !isFinite(L[2])) return null;
     if (s.para) return lens(s, L, D, n, opl + n * τ, loc, back);
-    const z1 = s.A && 2 * dsag(c, s.k, L[0] * L[0] + L[1] * L[1], s.A);
-    let N = unit(s.A ? [z1 * L[0], z1 * L[1], -1] : [c * L[0], c * L[1], c * K * L[2] - 1]);
+    let N = unit(free ? [...slopeXY(s, L[0], L[1]), -1] : [c * L[0], c * L[1], c * K * L[2] - 1]);
     let cos = -dot(D, N);
     if (cos < 0) {
       N = N.map(v => -v);
@@ -239,6 +243,7 @@
       const ref = pv ? pv.ref : r.tilt;
       const seg = r.oa === 'angle';
       const A = !seg && !para ? asphA(r.asph) : null; // (asphere terms, by power)
+      const tor = !seg && !para && typeof r.Rx === 'number'; // a toroid: its radius of rotation (0: a cylinder)
       const [yM, zM] = seg ? (c ? atAngle(c, r.k, r.d) : [0, 0]) : [r.d, sag(c, r.k, r.d * r.d, A)]; // the segment centre, local
       const at = pv?.at;
       const three = r.tiltY || r.clock || fx[0] !== 1 || fx[1] !== 0 || fx[2] !== 0;
@@ -284,7 +289,18 @@
           nIn: ray.n,
         };
       }
-      Object.assign(s, { d: yM, zM, th: angleAt(c, r.k, yM, zM), seg, A, uIn: ray.u, exIn: fx, eyIn: fy });
+      Object.assign(s, {
+        d: yM,
+        zM,
+        th: angleAt(c, r.k, yM, zM),
+        seg,
+        A,
+        tor,
+        cx: tor && r.Rx ? 1 / r.Rx : 0,
+        uIn: ray.u,
+        exIn: fx,
+        eyIn: fy,
+      });
       if (para) Object.assign(s, { para, f: r.f || 0, n: r.n || ray.n });
       if (r.lines) {
         const az = ((r.groove || 0) * Math.PI) / 180;

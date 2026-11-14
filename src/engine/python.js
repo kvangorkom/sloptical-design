@@ -50,10 +50,10 @@
       s.gk ? [`${i}: (${py(1e3 / s.lines)}, ${s.order ?? 1}, ${py(((s.groove || 0) * Math.PI) / 180)})`] : [],
     );
     // aspheres as optiland takes them: even (every power even) from r², else odd from r
-    const oddA = s => s.A?.some((a, p) => a && p % 2);
+    const oddA = s => !s.tor && s.A?.some((a, p) => a && p % 2);
     const pa = a => (a ? py(a) : '0.0');
     const asph = S.flatMap((s, i) =>
-      s.A && !oddA(s)
+      s.A && !s.tor && !oddA(s)
         ? [
             `${i}: [${s.A.filter((_, p) => p && p % 2 === 0)
               .map(pa)
@@ -62,6 +62,17 @@
         : [],
     );
     const odd = S.flatMap((s, i) => (oddA(s) ? [`${i}: [${s.A.slice(1).map(pa).join(', ')}]`] : []));
+    // toroids (as optiland's, Zemax's): radius of rotation (inf: none), and the y–z curve's y², y⁴, … terms
+    const torus = S.flatMap((s, i) =>
+      s.tor
+        ? [
+            `${i}: (${s.cx ? py(1 / s.cx) : 'np.inf'}, [${(s.A ?? [])
+              .filter((_, p) => p && p % 2 === 0)
+              .map(pa)
+              .join(', ')}])`,
+          ]
+        : [],
+    );
     const beam = rows[0].R || 0;
     const doc =
       lib === 'batoid'
@@ -123,6 +134,14 @@ ASPH = {${asph.join(', ')}}
 ODD = {${odd.join(', ')}}
 `
         : ''
+    }${
+      torus.length
+        ? `
+# toroids, by their place in SURFACES: the radius of rotation about an axis parallel to the surface's y (R and k are the
+# y–z curve's), and that curve's sag terms for y², y⁴, …
+TORUS = {${torus.join(', ')}}
+`
+        : ''
     }`;
     const batoid = `
 
@@ -148,6 +167,12 @@ def build():
         ? `
         if i in ODD:
             raise NotImplementedError(f"{name}: batoid has no odd asphere (export for optiland instead)")`
+        : ''
+    }${
+      torus.length
+        ? `
+        if i in TORUS:
+            raise NotImplementedError(f"{name}: batoid has no toroid (export for optiland instead)")`
         : ''
     }
         kw = dict(name=name, surface=surface(R, k${asph.length ? ', ASPH.get(i)' : ''}), coordSys=batoid.CoordSys(${three ? 'origin=list(V), rot=np.array(ROT)' : 'origin=[0.0, y, z], rot=batoid.RotX(rx)'}),
@@ -216,6 +241,13 @@ def build():
                 ? `
         if i - 2 in ODD:
             kw.update(surface_type="odd_asphere", coefficients=ODD[i - 2])`
+                : ''
+            }${
+              torus.length
+                ? `
+        if i - 2 in TORUS:
+            Rx, coefs = TORUS[i - 2]
+            kw.update(surface_type="toroidal", radius_x=Rx, radius_y=kw.pop("radius", np.inf), toroidal_coeffs_poly_y=coefs)`
                 : ''
             }
         op.surfaces.add(**kw)

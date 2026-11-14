@@ -32,9 +32,18 @@
   /** An asphere's .zmx type: EVENASPH (PARM i the r²ⁱ term) when its powers are all even, else ODDASPHE (PARM i the rⁱ
    *  term; OpticStudio's has eight, to r⁸). */
   const asphType = s => (s.A.some((a, p) => a && p % 2) ? 'ODDASPHE' : 'EVENASPH');
-  /** Its terms, in the frame's sign g. */
+  /** Its terms, in the frame's sign g. A toroid's (TOROIDAL): PARM 1 its radius of rotation (0: none), 2 … 9 the y–z
+   *  curve's y², y⁴, … terms (its odd ones, which Zemax hasn't, left out). */
   const asphOut = (s, g) => {
-    if (!s.A || s.gk) return [];
+    if (s.gk) return [];
+    if (s.tor)
+      return [
+        `PARM 1 ${s.cx ? (1 / (g * s.cx)).toExponential(15) : 0}`,
+        ...(s.A ?? []).flatMap((a, p) =>
+          p && p % 2 === 0 ? [`PARM ${p / 2 + 1} ${(g * a).toExponential(15)}`] : [],
+        ),
+      ];
+    if (!s.A) return [];
     const odd = asphType(s) === 'ODDASPHE';
     return s.A.flatMap((a, p) =>
       p && (odd || p % 2 === 0) ? [`PARM ${odd ? p : p / 2} ${(g * a).toExponential(15)}`] : [],
@@ -68,7 +77,7 @@
       ...S.map((s, i, _, g = σ, __ = s.mirror && (σ = -σ)) => ({
         V: s.V,
         ez: s.ez.map(v => g * v),
-        type: s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : s.A ? asphType(s) : 'STANDARD',
+        type: s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : s.tor ? 'TOROIDAL' : s.A ? asphType(s) : 'STANDARD',
         lines: [
           `COMM ${(s.name || 'S' + (i + 1)).replace(/\s+/g, '_')}`,
           `CURV ${E(g * s.c)}`,
@@ -238,7 +247,15 @@
         Z: ez.map(v => g * v),
       };
       if (!s) return { ...out, type: 'STANDARD', lines: e.plain };
-      out.type = s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : s.A ? asphType(s) : 'STANDARD';
+      out.type = s.para
+        ? 'PARAXIAL'
+        : s.gk
+          ? 'DGRATING'
+          : s.tor
+            ? 'TOROIDAL'
+            : s.A
+              ? asphType(s)
+              : 'STANDARD';
       out.lines = [
         `COMM ${e.name.replace(/\s+/g, '_')}`,
         `CURV ${E(g * s.c)}`,
@@ -517,6 +534,7 @@
       R: c ? 1 / c : 0,
       k: s.k,
       ...(s.A && { asph: asphRow(s.A, σ) }),
+      ...(s.tor && { Rx: s.cx ? 1 / (σ * s.cx) : 0 }),
       t: 0,
       n: s.mirror ? 1 : s.n,
       ...(s.abbe && !s.mirror ? { abbe: s.abbe } : {}),
@@ -1017,27 +1035,32 @@
           ].includes(type)
         )
           warn(`${type} surface${nm ? ` (${nm})` : ''} read as a standard surface`);
-        else if (['TOROIDAL', 'BICONICX', 'BICONIC', 'XASPHERE'].includes(type) && z.PARM?.some(p => +p[1]))
+        else if (['BICONICX', 'BICONIC', 'XASPHERE'].includes(type) && z.PARM?.some(p => +p[1]))
           warn(`higher-order terms of ${type} surfaces ignored`);
         const odd = type === 'ODDASPHE' || type === 'ODDASPH';
-        // the terms by power, in mm: EVENASPH's PARM i is the r²ⁱ term, ODDASPHE's the rⁱ term
+        const tor = type === 'TOROIDAL'; // (PARM 1 its radius of rotation, 0 for none; 2 … 9 the y–z curve's y², y⁴, … terms)
+        // the terms by power, in mm: EVENASPH's PARM i is the r²ⁱ term, ODDASPHE's the rⁱ term, TOROIDAL's i + 1 the y²ⁱ term
         const asph =
-          (type === 'EVENASPH' || odd) &&
+          (type === 'EVENASPH' || odd || tor) &&
           asphA(
             Object.fromEntries(
-              [1, 2, 3, 4, 5, 6, 7, 8].map(i => [odd ? i : 2 * i, P(i) * f ** (1 - (odd ? i : 2 * i))]),
+              [1, 2, 3, 4, 5, 6, 7, 8].map(i => [
+                odd ? i : 2 * i,
+                P(tor ? i + 1 : i) * f ** (1 - (odd ? i : 2 * i)),
+              ]),
             ),
           );
         if (!D3 && (Math.abs(O[outP]) > 1e-9 || Math.abs(ez[outP]) > 1e-12)) out = true;
         const ax = j => [M[0][j], M[1][j], M[2][j]];
         const drawn = v => (D3 ? v : [0, v[inP], v[2]]);
         const gr = type === 'DGRATING' && P(1) && { lines: P(1) * 1e3, order: P(2), y: drawn(ax(1)) }; // (lines/µm; ruled along its x)
-        if (gr && !D3 && Math.abs(ax(0)[outP]) < 1 - 1e-9) out = true;
+        if ((gr || tor) && !D3 && Math.abs(ax(0)[outP]) < 1 - 1e-9) out = true; // (its x must leave the plane)
         const sq = z.SQAP?.[0]; // a rectangular aperture: its half-widths in x and y
         A.push({
           ...(nsc && { nsc }),
           ...(+sq?.[0] > 0 && +sq[1] > 0 && { rect: [+sq[0] * f, +sq[1] * f] }),
           ...(gr && { gr }),
+          ...(tor && { tor, cx: P(1) ? 1 / (P(1) * f) : 0 }),
           ...(bire && { cax: drawn(col(M, [P(2), P(3), P(4)])) }), // (the crystal axis: parameters 2 to 4, its direction cosines)
           zi: z.i,
           name: nm,

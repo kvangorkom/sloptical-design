@@ -196,6 +196,36 @@ describe('optimizeAsph', () => {
     assert.ok(odd.after < even.after, `${even.after} → ${odd.after}`);
   });
 
+  test('hold: an off-axis segment’s terms keep the axis ray, so the focal plane stays where it is', () => {
+    const rows = [{ t: 100, ap: 10 }, surf({ type: 'mirror', R: -400, d: 60, t: 200 }), surf()];
+    const img = R => O.build(R).at(-1).V;
+    const opts = { vary: [{ ri: 1, p: [3, 4, 5, 6] }], fields: [0, 0.3] };
+    const free = O.optimizeAsph(rows, opts);
+    assert.ok(
+      Math.hypot(...O.add(img(free.rows), img(rows), -1)) > 0.1,
+      'unheld, the terms re-aim the image',
+    );
+    const held = O.optimizeAsph(rows, { ...opts, hold: true });
+    near(Math.hypot(...O.add(img(held.rows), img(rows), -1)), 0, 1e-9, 'the image plane');
+    const slope = A => Object.entries(A).reduce((t, [p, a]) => t + p * a * 60 ** (p - 1), 0);
+    near(slope(held.rows[1].asph), 0, 1e-15, 'the terms’ slope where the axis ray lands');
+    assert.ok(held.after < held.before, `${held.before} → ${held.after}`);
+  });
+
+  test('hold, on a toroid: Rx (its power across) brings the focus onto the plane kept', () => {
+    const rows = [{ t: 100, ap: 10 }, surf({ type: 'mirror', R: -400, Rx: -400, d: 60, t: 200 }), surf()];
+    const opts = { fields: [0, 0.3], hold: true };
+    const terms = O.optimizeAsph(rows, { ...opts, vary: [{ ri: 1, p: [3, 4, 5, 6] }] });
+    const both = O.optimizeAsph(rows, { ...opts, vary: [{ ri: 1, p: [3, 4, 5, 6], rx: true }] });
+    assert.ok(both.after < terms.after / 3, `${terms.after} → ${both.after}`);
+    near(
+      Math.hypot(...O.add(O.build(both.rows).at(-1).V, O.build(rows).at(-1).V, -1)),
+      0,
+      1e-9,
+      'the image plane',
+    );
+  });
+
   test('after a grating each wavelength is its own spot: the spectrum is kept, not squeezed', () => {
     const rows = [
       { t: 50, ap: 10, lam: 0.5 },

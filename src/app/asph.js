@@ -1,12 +1,16 @@
 // asph.js — asphere terms per surface (row.asph { p: Ap }: A1 r + A2 r² + A3 r³ + … added to the conic's sag; even powers
 // from A4, or with Odd orders every power from A3; terms read from a file, A1 or A2, are shown too) and Optimize, which
 // solves the terms (from A3) of the surfaces marked Vary for the smallest RMS spot on the last surface over every field and
-// wavelength.
+// wavelength. A toroid (row.Rx, its radius of rotation, as Zemax's Toroidal surface): R, k and the terms are its y–z
+// curve's, in y alone, swept about an axis parallel to the surface's y at Rx (0: none, a cylinder); Optimize can vary Rx.
 // Foci, locks and Stigmatic act on the conic alone: with Stigmatic on, a mirror that images perfectly takes no terms.
 let ak = null; // the open popover: { ri, anchor }
+let aHold = true; // Optimize keeps the focal plane (and every surface after a varied one) where it is
 const AMAX = 18; // (the highest power offered)
 /** Row r's terms, { p: a } (zeros hold the terms shown). */
 const asphT = r => Optics.asphTerms(r.asph);
+/** Whether row r is a toroid. */
+const isTor = r => typeof r.Rx === 'number';
 /** Whether row r has odd orders (any odd power listed, even at zero). */
 const asphOdd = r => Object.keys(asphT(r)).some(p => p % 2);
 /** The powers shown for row r: from A4 by twos (A3 by ones with odd orders) to its highest, at least to A10 (A8), and any
@@ -24,14 +28,15 @@ function asphNo(ri) {
   const r = sys.rows[ri];
   if (r.type === 'paraxial') return 'An ideal lens has no surface shape.';
   if (r.oa === 'angle') return 'Not for a segment placed by its normal angle: give its off-axis as a height.';
-  if ($('stig').checked && Optics.stigmatic(S, ri - 1) && !Optics.asphA(r.asph))
+  if ($('stig').checked && Optics.stigmatic(S, ri - 1) && !Optics.asphA(r.asph) && !isTor(r))
     return 'Stigmatic is on and this mirror images perfectly as a pure conic: turn Stigmatic off to add terms.';
   return '';
 }
-/** The Asph cell's label: the number of terms in use, or —. */
+/** The Asph cell's label: T for a toroid, the number of terms in use, * when Optimize varies some; or —. */
 const asphCell = r => {
   const n = Object.values(asphT(r)).filter(v => v).length;
-  return n ? `${n}${r.asphVary ? '*' : ''}` : r.asphVary ? '*' : '—';
+  const t = `${isTor(r) ? 'T' : ''}${n || ''}${r.asphVary || (isTor(r) && r.RxVary) ? '*' : ''}`;
+  return t || '—';
 };
 function showAsph(ri, anchor) {
   hideLock();
@@ -61,19 +66,28 @@ function renderAsph(msg = '') {
   const P = asphP(r);
   const T = asphT(r);
   const odd = asphOdd(r);
+  const tor = isTor(r);
   const base = odd ? 6 : 4; // (the fewest shown)
   const solved = !!sys.rows.at(-2)?.solve?.t;
+  const v = tor ? 'y' : 'r'; // (a toroid's terms are its y–z curve's)
   $('asph').innerHTML =
-    `<div class="lkH">Asphere terms of ${escHTML(label(ak.ri - 1))}<small>sag = conic + ${odd ? 'A3 r³ + A4 r⁴ + A5 r⁵' : 'A4 r⁴ + A6 r⁶'} + … (mm)</small></div>` +
+    `<div class="lkH">${tor ? 'Toroid' : 'Asphere terms'} of ${escHTML(label(ak.ri - 1))}<small>${tor ? 'y–z curve' : 'sag'} = conic + ${odd ? `A3 ${v}³ + A4 ${v}⁴ + A5 ${v}⁵` : `A4 ${v}⁴ + A6 ${v}⁶`} + … (mm)${tor ? ', swept about an axis ∥ y at Rx' : ''}</small></div>` +
     `<div class="aT">${P.map(
       p =>
         `<label>A${p}<input class="aV" data-p="${p}" inputmode="decimal" autocomplete="off" value="${T[p] ? fmt(T[p]) : ''}" placeholder="0"${no ? ' disabled' : ''}></label>`,
     ).join('')}</div>` +
     `<div class="aR"><button data-a="more"${P.at(-1) >= AMAX || no ? ' disabled' : ''}>+ term</button><button data-a="less"${P.filter(p => p >= 3).length <= base ? ' disabled' : ''}>− term</button>` +
-    `<label title="Odd powers too (A3, A5, …), an extended asphere; off, the even ones from A4"><input type="checkbox" data-a="odd"${odd ? ' checked' : ''}${no ? ' disabled' : ''}> Odd orders</label>` +
+    `<label title="Odd powers too (A3, A5, …), an extended asphere; off, the even ones from A4"><input type="checkbox" data-a="odd"${odd ? ' checked' : ''}${no || tor ? ' disabled' : ''}> Odd orders</label>` +
     `<label title="Optimize solves this surface's terms"><input type="checkbox" data-a="vary"${r.asphVary ? ' checked' : ''}${no ? ' disabled' : ''}> Vary</label></div>` +
-    `<div class="aR"><button data-a="opt" title="Solve the terms of every surface marked Vary for the smallest RMS spot on the last surface, over every field and wavelength">Optimize</button>` +
-    `<label title="${solved ? 'The distance into the last surface is solved already' : 'Let the distance into the last surface (the focus) vary too'}"><input type="checkbox" id="aFocus"${$('aFocus')?.checked && !solved ? ' checked' : ''}${solved ? ' disabled' : ''}> and refocus</label></div>` +
+    `<div class="aR"><label title="A toroid, as Zemax's Toroidal surface: R, k and the terms make the y–z curve, swept about an axis parallel to the surface's y, Rx from its vertex"><input type="checkbox" data-a="tor"${tor ? ' checked' : ''}${no ? ' disabled' : ''}> Toroid</label>` +
+    (tor
+      ? `<label title="Radius of rotation: the curvature across (in x) is 1/Rx; 0 for none, a cylinder along x">Rx<input class="aRx" inputmode="decimal" autocomplete="off" value="${r.Rx ? fmt(r.Rx) : ''}" placeholder="0"${no ? ' disabled' : ''}></label>` +
+        `<label title="Optimize solves the radius of rotation"><input type="checkbox" data-a="rxvary"${r.RxVary ? ' checked' : ''}${no ? ' disabled' : ''}> Vary</label>`
+      : '') +
+    `</div>` +
+    `<div class="aR"><button data-a="opt" title="Solve the terms (and toroids' Rx) of every surface marked Vary for the smallest RMS spot on the last surface, over every field and wavelength">Optimize</button>` +
+    `<label title="Keep the path of the axis ray, and so every surface after this one and the focal plane where they are: the terms may not tilt a surface where the ray meets it (off its axis, that re-aims what follows)"><input type="checkbox" data-a="hold"${aHold ? ' checked' : ''}> keep the focal plane</label>` +
+    `<label title="${solved ? 'The distance into the last surface is solved already' : aHold ? 'The focal plane is kept' : 'Let the distance into the last surface (the focus) vary too'}"><input type="checkbox" id="aFocus"${$('aFocus')?.checked && !solved && !aHold ? ' checked' : ''}${solved || aHold ? ' disabled' : ''}> and refocus</label></div>` +
     `<div class="lkS" role="status">${escHTML(msg || no)}</div>`;
 }
 /** Set row r's terms to T ({ p: a }), or drop them when they are all zero and as few as an even asphere shows. */
@@ -83,6 +97,13 @@ function setAsph(r, T) {
   else r.asph = Object.fromEntries(P.sort((a, b) => a - b).map(p => [p, T[p]]));
 }
 $('asph').oninput = e => {
+  if (e.target.classList.contains('aRx')) {
+    const v = e.target.value.trim() ? +e.target.value : 0;
+    e.target.classList.toggle('bad', !isFinite(v));
+    if (!isFinite(v)) return;
+    sys.rows[ak.ri].Rx = v;
+    return update();
+  }
   const p = e.target.dataset.p;
   if (p === undefined) return;
   const v = e.target.value.trim() ? +e.target.value : 0;
@@ -111,6 +132,26 @@ $('asph').onchange = e => {
         : '',
     );
   }
+  if (a === 'tor') {
+    commit();
+    if (e.target.checked)
+      r.Rx = r.R || 0; // (from the curvature it has: with k 0, the same sphere)
+    else (delete r.Rx, delete r.RxVary);
+    update();
+    ak.anchor.textContent = asphCell(r);
+    return renderAsph();
+  }
+  if (a === 'hold') {
+    aHold = e.target.checked;
+    return renderAsph();
+  }
+  if (a === 'rxvary') {
+    commit();
+    if (e.target.checked) r.RxVary = true;
+    else delete r.RxVary;
+    ak.anchor.textContent = asphCell(r);
+    return;
+  }
   if (a !== 'vary') return;
   commit();
   if (e.target.checked) r.asphVary = true;
@@ -136,13 +177,15 @@ $('asph').onclick = e => {
   }
   if (a === 'opt') renderAsph(optimizeAsph());
 };
-/** Optimize: the terms of every surface marked Vary (with Stigmatic on, not a mirror imaging perfectly). Returns a note. */
+/** Optimize: the terms and toroids' Rx of every surface marked Vary (with Stigmatic on, not a mirror imaging perfectly).
+ *  Returns a note. */
 function optimizeAsph() {
-  const vary = sys.rows.flatMap((r, ri) =>
-    ri && r.asphVary && !asphNo(ri) && !($('stig').checked && Optics.stigmatic(S, ri - 1))
-      ? [{ ri, p: asphP(r).filter(p => p >= 3) }] // (not A1, a cone's tip, nor A2, which the curvature does)
-      : [],
-  );
+  const vary = sys.rows.flatMap((r, ri) => {
+    const rx = isTor(r) && !!r.RxVary;
+    return ri && (r.asphVary || rx) && !asphNo(ri) && !($('stig').checked && Optics.stigmatic(S, ri - 1))
+      ? [{ ri, p: r.asphVary ? asphP(r).filter(p => p >= 3) : [], rx }] // (not A1, a cone's tip, nor A2, which the curvature does)
+      : [];
+  });
   if (!vary.length) return 'Mark a surface Vary first.';
   let o;
   try {
@@ -151,7 +194,8 @@ function optimizeAsph() {
       fields: sys.fields,
       lambdas: sys.lambdas,
       lambda: sys.lambda,
-      refocus: !!$('aFocus')?.checked,
+      refocus: !aHold && !!$('aFocus')?.checked,
+      hold: aHold,
     });
   } catch (err) {
     return `Can't optimize: ${err.message}.`;
@@ -160,6 +204,7 @@ function optimizeAsph() {
   o.rows.forEach((q, ri) => {
     if (q.asph) sys.rows[ri].asph = q.asph;
     else delete sys.rows[ri].asph;
+    if (isTor(q)) sys.rows[ri].Rx = q.Rx;
   });
   sys.rows.at(-2).t = o.rows.at(-2).t;
   update();

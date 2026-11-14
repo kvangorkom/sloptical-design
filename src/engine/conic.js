@@ -3,7 +3,8 @@
 // A surface is described in its own local frame (see trace.js for how frames are placed). Sag:
 //   z = c r² / (1 + √(1 − (1 + k) c² r²)) + A1 r + A2 r² + A3 r³ + …,  c = 1/R (R = 0: flat). The polynomial terms (A, from
 //   a row's `asph`: an extended asphere, odd and even powers) are optional; the conic alone (the parent, with its foci) is
-//   what has a closed form.
+//   what has a closed form. A toroid (a row's `Rx`, as Zemax's Toroidal surface): that sag in y alone is the y–z curve,
+//   swept about an axis parallel to y at Rx from the vertex (its radius of rotation; 0, none: a cylinder along x).
 
 (function engineConic(Optics) {
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(engineConic)); // (extensions' worker rebuilds the engine from these)
@@ -27,6 +28,26 @@
     }
     return d;
   };
+  /** Sag of surface s at local (x, y): its conic and terms about the axis, or (a toroid, s.tor) the y–z curve's sag zy
+   *  swept about the axis parallel to y at 1/cx: z = zy + cₑx² / (1 + √(1 − cₑ²x²)), cₑ = cx / (1 − cx zy), the circle
+   *  through the curve's point about that axis (the curvature form: no cancellation as cx → 0, where it is zy). */
+  function sagXY(s, x, y) {
+    if (!s.tor) return sag(s.c, s.k, x * x + y * y, s.A);
+    const zy = sag(s.c, s.k, y * y, s.A);
+    const ce = s.cx / (1 - s.cx * zy);
+    return zy + (ce * x * x) / (1 + Math.sqrt(1 - ce * ce * x * x));
+  }
+  /** Its slopes [∂z/∂x, ∂z/∂y] (the normal ∝ (zx, zy, −1)). A toroid's: cₑx / q and zy′ / q, q = √(1 − cₑ²x²). */
+  function slopeXY(s, x, y) {
+    if (!s.tor) {
+      const d = 2 * dsag(s.c, s.k, x * x + y * y, s.A);
+      return [d * x, d * y];
+    }
+    const zy = sag(s.c, s.k, y * y, s.A);
+    const ce = s.cx / (1 - s.cx * zy);
+    const q = Math.sqrt(1 - ce * ce * x * x);
+    return [(ce * x) / q, (2 * y * dsag(s.c, s.k, y * y, s.A)) / q];
+  }
   /** A row's asphere terms, { p: a } (zeros kept: they hold the terms a table shows). row.asph is that, or (as first saved,
    *  an even asphere) [A4, A6, …]. */
   const asphTerms = asph =>
@@ -176,7 +197,7 @@
     if (!x) return segPoint(s, v);
     if (!s.seg) {
       const y = s.d + v;
-      return [x, y, sag(s.c, s.k, x * x + y * y, s.A)];
+      return [x, y, sagXY(s, x, y)];
     }
     const P = [x, s.d + v * s.tg[1], s.zM + v * s.tg[2]];
     const ts = roots(s.c, 1 + s.k, P, s.nb);
@@ -264,6 +285,8 @@
   Object.assign(Optics, {
     sag,
     dsag,
+    sagXY,
+    slopeXY,
     asphTerms,
     asphA,
     asphRow,
