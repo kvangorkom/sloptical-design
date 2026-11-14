@@ -5,12 +5,14 @@
   ('use strict');
   const { add, cross, dot, toL, unit, angleAt, foci, sag, bundle, start, trace } = Optics;
 
-  /** Centroid and RMS radius of 2D points. */
+  /** Centroid and RMS radius of 2D points, and the RMS spreads in x and y (rms² = rx² + ry²). */
   function spot(pts) {
     const m = pts.length;
     const cx = pts.reduce((s, p) => s + p[0], 0) / m;
     const cy = pts.reduce((s, p) => s + p[1], 0) / m;
-    return { cx, cy, rms: Math.sqrt(pts.reduce((s, p) => s + (p[0] - cx) ** 2 + (p[1] - cy) ** 2, 0) / m) };
+    const rx = Math.sqrt(pts.reduce((s, p) => s + (p[0] - cx) ** 2, 0) / m);
+    const ry = Math.sqrt(pts.reduce((s, p) => s + (p[1] - cy) ** 2, 0) / m);
+    return { cx, cy, rms: Math.hypot(rx, ry), rx, ry };
   }
 
   /** Numerical aperture of a ray bundle with directions `us` in index n: n·sin(largest angle to the mean direction).

@@ -18,10 +18,10 @@ const WQ = {
   mag: { g: 'sys', n: '|m|', get: () => (sys.rows[0].R ? nf(wSys().mag) + '×' : '— (collimated)') },
   plate: { g: 'sys', n: 'plate scale', get: () => (wSys().afocal ? '—' : `${nf(206265 / wSys().efl)}″/mm`) },
   size: { g: 'sys', n: 'layout size', get: () => `${nf(wSys().box[0])} × ${nf(wSys().box[1])} mm` },
-  wfe: { g: 'sys', n: 'RMS WFE at the image', f: 1, get: w => `${nf(wImg(w.fi).σ)} λ` },
+  wfe: { g: 'sys', n: 'RMS WFE at the image', f: 1, get: w => wWave(wImg(w.fi).σ) },
   strehl: { g: 'sys', n: 'Strehl at the image', f: 1, get: w => wImg(w.fi).strehl.toFixed(3) },
-  spot: { g: 'sys', n: 'RMS spot at the image', f: 1, get: w => wmm(wImg(w.fi).rms) },
-  airy: { g: 'sys', n: 'spot / Airy radius', f: 1, get: w => nf(wImg(w.fi).rms / wImg(w.fi).airy) + '×' },
+  spot: { g: 'sys', n: 'RMS spot at the image', f: 1, get: w => wSpot(wImg(w.fi).sp) },
+  airy: { g: 'sys', n: 'spot / Airy radius', f: 1, get: w => nf(wImg(w.fi).sp.rms / wImg(w.fi).airy) + '×' },
   axcol: {
     g: 'sys',
     n: 'axial colour (focus, longest − shortest λ)',
@@ -31,7 +31,7 @@ const WQ = {
     g: 'sys',
     n: 'lateral colour (chief ray at the image)',
     f: 1,
-    get: w => (wColor().ax === undefined ? '— (one λ)' : wmm(wColor().lat(w.fi))),
+    get: w => (wColor().ax === undefined ? '— (one λ)' : wLat(wColor().lat(w.fi))),
   },
   pspot: {
     g: 'sys',
@@ -42,7 +42,7 @@ const WQ = {
       const pts = [B[w.fi], ...BW.map(b => b.B[w.fi])].flatMap(Bf =>
         Bf.filter(r => r.length > last + 1).map(r => r[last + 1].loc),
       );
-      return wmm(Optics.spot(pts).rms);
+      return wSpot(Optics.spot(pts));
     },
   },
   lost: {
@@ -111,7 +111,7 @@ const WQ = {
           : `${b.R > 0 ? '+' : ''}${wmm(b.R)}`;
     },
   },
-  rad: { g: 'beam', n: 'beam radius', s: 1, f: 1, get: w => wmm(wBeam(w).rad) },
+  rad: { g: 'beam', n: 'beam radius', s: 1, f: 1, get: w => wLat(wBeam(w).rad) },
   bfno: { g: 'beam', n: 'beam f/#', s: 1, f: 1, get: w => wBeam(w).fno },
   fp: {
     g: 'beam',
@@ -120,7 +120,7 @@ const WQ = {
     f: 1,
     get: w => {
       const P = footprint(w.ri - 1, w.fi).map(q => q.loc);
-      return P.length ? wmm(Math.max(...P.map(p => Math.hypot(...p)))) : '—';
+      return P.length ? wLat(Math.max(...P.map(p => Math.hypot(...p)))) : '—';
     },
   },
   bspot: {
@@ -128,7 +128,7 @@ const WQ = {
     n: 'RMS spot on the plane',
     s: 1,
     f: 1,
-    get: w => wmm(Optics.spot(wBeam(w).pl.map(q => q.xy)).rms),
+    get: w => wSpot(Optics.spot(wBeam(w).pl.map(q => q.xy)), false),
   },
   bwfe: {
     g: 'beam',
@@ -137,7 +137,7 @@ const WQ = {
     f: 1,
     get: w => {
       const b = wBeam(w);
-      return b.w ? `${nf(b.rms)} λ` : '—';
+      return b.w ? wWave(b.rms) : '—';
     },
   },
   bpv: {
@@ -147,7 +147,7 @@ const WQ = {
     f: 1,
     get: w => {
       const b = wBeam(w);
-      return b.w ? `${nf(b.pv)} λ` : '—';
+      return b.w ? wWave(b.pv) : '—';
     },
   },
   mapW: {
@@ -212,6 +212,16 @@ const WQ = {
   },
 };
 const wmm = v => (isFinite(v) ? `${nf(v)} mm` : v === Infinity || v === -Infinity ? '∞' : '—');
+// readouts in the units chosen (units.js): a lateral length (mm), a wavefront error (waves), a spot size at the image
+// (an angle through the EFL, if chosen and the system has one)
+const wLat = v => lenText(v, opts.uLat);
+const wWave = v => waveText(v, sys.lambda, opts.uSurf);
+const wSpot = (m, sky = true) => {
+  // a spot (Optics.spot) at the image: its RMS radius, or x × y (Options); as angles through the EFL, if chosen and sky
+  const U = { lat: opts.uLat, spot: opts.uSpot };
+  const k = sky && !wSys().afocal ? Math.abs(wSys().efl) : 0;
+  return opts.spotXY ? spotSizeXY(m.rx, m.ry, false, U, [k, k]) : spotSize(m.rms, false, U, k);
+};
 let wCache = null; // per update: system values, image values per field, beams per surface and field
 function wSys() {
   if (wCache.sys) return wCache.sys;
@@ -269,7 +279,7 @@ function wImg(fi) {
     return {
       σ,
       strehl: Math.exp(-((2 * Math.PI * σ) ** 2)),
-      rms: Optics.spot(st.map(q => q.loc)).rms,
+      sp: Optics.spot(st.map(q => q.loc)),
       airy: (0.61e-3 * sys.lambda) / wSys().na,
     };
   })());

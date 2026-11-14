@@ -2,15 +2,33 @@
 // `hov` follows the cursor; clicking pins it. Dragging a pinned popup docks it: it stays open, updates live with every
 // edit, and a fresh hover popup takes its place. Any number can be docked; × closes one.
 // Footprint: all fields overlaid (surface: segment-centred, with clear aperture). Spot: one panel per field, centroid-relative,
-// with RMS radius and optional Airy disk. WFE: OPD over the entrance pupil after removing piston, tilt and the best-fit sphere.
+// with RMS radius and optional Airy disk (one per wavelength, 0.61 λ/NA). WFE: OPD over the entrance pupil after removing
+// piston, tilt and the best-fit sphere; a row of panels per wavelength, in its own waves. A pinned popup's chips choose
+// which fields (p.off: the ones hidden) and, on Spot and WFE, which wavelengths (p.offL) it shows.
 // A surface's WFE and ROC describe the beam leaving it (arriving, for the last surface). The ROC is signed: + converging.
+/** The colour wavelength l is drawn in for field fi, as in the layout: the reference wavelength in the field's colour,
+ *  another in its own. */
+const lamFc = (l, fi) => (l === sys.lambda ? fc(fi) : lamCol(l));
 const heat = t => `hsl(${t < 0 ? 215 : 12} 75% ${100 - 52 * Math.min(1, Math.abs(t))}%)`; // diverging: blue −, white 0, red +
 const docks = [];
 let zTop = 1;
 function makePop() {
   const el = $('popTpl').content.firstElementChild.cloneNode(true);
   const p = { el, c: el.querySelector('canvas'), tgt: null, pinned: false, docked: false, at: [0, 0] };
+  p.off = new Set(); // (the fields it hides, by index)
+  p.offL = new Set(); // (the wavelengths it hides, µm)
   $('main').append(el);
+  el.querySelector('.popF').onclick = e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const f = b.dataset.f !== undefined;
+    const [H, v, all] = f
+      ? [p.off, +b.dataset.f, sys.fields.map((_, fi) => fi)]
+      : [p.offL, +b.dataset.l, sys.lambdas ?? [sys.lambda]];
+    if (!H.delete(v)) H.add(v);
+    if (all.every(x => H.has(x))) H.delete(v); // (one stays shown)
+    renderPop(p);
+  };
   el.querySelector('.popM').onclick = e => {
     const m = e.target.dataset.m;
     if (!m) return;
@@ -211,7 +229,11 @@ function renderPop(p) {
           at(j, sAt),
           AX[j].u,
         );
-  const wfe = fi => {
+  // the wavelengths, each with its rays per field (the reference's where it takes the same path); the way back has only
+  // the reference's
+  const Ls = back ? [sys.lambda] : (sys.lambdas ?? [sys.lambda]);
+  const raysAt = l => (l === sys.lambda ? B : (BW.find(w => w.l === l)?.B ?? B));
+  const wfe = (fi, l = sys.lambda) => {
     let w;
     if (back) {
       const rs = BB[fi].filter(r => r.length > j + 1);
@@ -222,8 +244,25 @@ function renderPop(p) {
         segB(j),
       );
       if (w) w.pp = rs.map(r => r.pp);
-    } else w = Optics.wavefrontIn(S, B[fi], j); // fitted where the beam is widest; radius carried to sAt
-    return w && { R: w.R - (sAt - w.s0), opd: w.opd.map(v => v / (sys.lambda * 1e-3)), pp: w.pp };
+    } else w = Optics.wavefrontIn(S, raysAt(l)[fi], j); // fitted where the beam is widest; radius carried to sAt
+    return w && { R: w.R - (sAt - w.s0), opd: w.opd.map(v => v / (l * 1e-3)), pp: w.pp }; // (in waves of l)
+  };
+  /** The plate scale at this plane for field fi (mm per rad): how far the chief ray walks here as the field angle turns,
+   *  in y (ax 1) or x (ax 0). 0 where spots stay lengths: angles not chosen, the way back, or fields given as heights (a
+   *  finite object). */
+  const plate = (fi, ax = 1) => {
+    if (back || sys.rows[0].R || !ANG[opts.uSpot]) return 0;
+    const f = F[fi];
+    const δ = 1e-5; // rad
+    const at = d => {
+      const [fx, fy] = Array.isArray(f) ? f : [0, f];
+      const g = ax ? (Array.isArray(f) ? [fx, fy + d] : fy + d) : [fx + d, fy]; // (degrees)
+      const r = [Optics.start(0, 0, g, S.beam), ...Optics.trace(S, 0, 0, g)];
+      if (surf) return r[i + 1]?.loc;
+      return r.length > j + 1 ? Optics.toPlane([r[j]], PT(j, sAt), UX(j))[0].xy : undefined;
+    };
+    const [p0, p1] = [at(0), at((δ * 180) / Math.PI)];
+    return p0 && p1 ? Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) / δ : 0;
   };
   const w0 = wfe(0);
   const R0 = w0?.R;
@@ -270,7 +309,7 @@ function renderPop(p) {
     (surf ? items([`AOI ${nf(S[i].aoi)}°`, `f ${isFinite(fS) ? nf(fS) : '∞'}`]) + '\n' : '') +
     items([
       `${surf ? (last ? 'arriving: ' : 'leaving: ') : ''}ROC ${roc}`,
-      `radius ${nf(rad)} mm`,
+      `radius ${lenText(rad, opts.uLat)}`,
       `f/${fno}`,
       `field ${fl(F[0])}`,
     ]);
@@ -289,6 +328,26 @@ function renderPop(p) {
     .querySelectorAll('button')
     .forEach(b => b.setAttribute('aria-pressed', b.dataset.m === mode));
   q('.popE').hidden = !mode.startsWith('ext:');
+  const vis = F.map((_, fi) => fi).filter(fi => !on || !p.off.has(fi)); // the fields shown (a hover popup: all)
+  const LsV = Ls.filter(l => !on || !p.offL.has(l)); // … and wavelengths
+  const chips = q('.popF');
+  const fChips = F.length > 1;
+  const lChips = Ls.length > 1 && (mode === 'spot' || mode === 'wfe');
+  chips.hidden = !on || values || mode.startsWith('ext:') || !(fChips || lChips);
+  if (!chips.hidden)
+    chips.innerHTML =
+      (fChips
+        ? F.map(
+            (f, fi) =>
+              `<button data-f="${fi}" aria-pressed="${!p.off.has(fi)}" title="Show or hide this field"><i style="background:${fc(fi)}"></i>${escHTML(fl(f))}</button>`,
+          ).join('')
+        : '') +
+      (lChips
+        ? Ls.map(
+            l =>
+              `<button data-l="${l}" aria-pressed="${!p.offL.has(l)}" title="Show or hide this wavelength"><i style="background:${l === sys.lambda && vis.length > 1 ? `conic-gradient(${vis.map(fc).join(', ')})` : lamFc(l, vis[0])}"></i>${Math.round(l * 1000)} nm</button>`,
+          ).join('')
+        : '');
   if (values) {
     p.el.hidden = false;
     p.el.classList.toggle('pinned', on);
@@ -302,41 +361,49 @@ function renderPop(p) {
     return place(p);
   }
   const P = 128;
+  const wL = mode === 'wfe' && Ls.length > 1; // WFE: a row of panels per wavelength
   const H =
     P +
     (mode === 'spot' && BW.length && !back
-      ? 12 * (BW.length + 1) // (a line per wavelength)
-      : mode === 'wfe' || mode === 'fringe' || (mode === 'spot' && sys.airy) || (surf && !S[i].ap)
-        ? 12
-        : 0);
+      ? 12 * (LsV.length + 1 + (sys.airy ? 1 : 0)) // (a line per wavelength, and the Airy radii)
+      : wL
+        ? 24
+        : mode === 'wfe' || mode === 'fringe' || (mode === 'spot' && sys.airy) || (surf && !S[i].ap)
+          ? 12
+          : 0) +
+    (mode === 'spot' && opts.spotXY && !(BW.length && !back) ? 12 : 0); // (x × y: the size on a line of its own)
+  const rowsN = wL ? LsV.length : 1;
   const r = devicePixelRatio;
   const pc = p.c;
   const pctx = pc.getContext('2d');
-  const panels = mode === 'footprint' ? [F.map((_, fi) => fi)] : F.map((_, fi) => [fi]);
-  pc.width = P * panels.length * r;
-  pc.height = H * r;
-  pc.style.width = P * panels.length + 'px';
-  pc.style.height = H + 'px';
+  const panels = mode === 'footprint' ? [vis] : vis.map(fi => [fi]);
+  const nc = panels.length;
+  pc.width = P * nc * r;
+  pc.height = H * rowsN * r;
+  pc.style.width = P * nc + 'px';
+  pc.style.height = H * rowsN + 'px';
   pctx.setTransform(r, 0, 0, r, 0, 0);
-  pctx.clearRect(0, 0, P * panels.length, H);
+  pctx.clearRect(0, 0, P * nc, H * rowsN);
   pctx.font = '10px ' + tok('--mono');
-  panels.forEach((fis, k) => {
+  const cells = panels.flatMap((fis, k) => Array.from({ length: rowsN }, (_, li) => [fis, k, li])); // (column k, row li)
+  cells.forEach(([fis, k, li]) => {
     const ox = k * P + P / 2;
-    const oy = P / 2 - 6;
-    const txt = (t, line) => {
-      pctx.fillStyle = tok('--mute');
-      pctx.fillText(t, k * P + 4, P - 4 + 12 * line);
+    const oy = li * H + P / 2 - 6;
+    const txt = (t, line, col = tok('--mute')) => {
+      pctx.fillStyle = col;
+      pctx.fillText(t, k * P + 4, li * H + P - 4 + 12 * line);
     };
-    const circle = (rad, sc, dash) => {
+    const fi = fis[0];
+    const circle = (rad, sc, dash, at = [0, 0]) => {
       pctx.beginPath();
       pctx.setLineDash(dash);
-      pctx.arc(ox, oy, rad * sc, 0, 7);
+      pctx.arc(ox + at[0] * sc, oy - at[1] * sc, rad * sc, 0, 7);
       pctx.stroke();
       pctx.setLineDash([]);
     };
     if (mode === 'fringe') {
-      const fr = fringes(k, back, j, sAt);
-      if (!fr) return txt(`${fl(F[k])}  no rays`, 0);
+      const fr = fringes(fi, back, j, sAt);
+      if (!fr) return txt(`${fl(F[fi])}  no rays`, 0);
       const img = pctx.createImageData(fr.N, fr.N);
       fr.I.forEach((v, n) => {
         const g = v < 0 ? 0 : Math.round(30 + 215 * v);
@@ -355,13 +422,15 @@ function renderPop(p) {
         pctx.fillText('to draw', ox, oy + 6);
         pctx.textAlign = 'left';
       }
-      txt(`${fl(F[k])}  PV ${nf(fr.pv)} λ`, 0);
-      return txt(`RMS ${nf(fr.rms)} λ`, 1);
+      txt(`${fl(F[fi])}  PV ${waveText(fr.pv, sys.lambda, opts.uSurf)}`, 0);
+      return txt(`RMS ${waveText(fr.rms, sys.lambda, opts.uSurf)}`, 1);
     }
     if (mode === 'wfe') {
-      const w = k ? wfe(k) : w0;
+      const l = wL ? LsV[li] : sys.lambda;
+      const w = fi || l !== sys.lambda ? wfe(fi, l) : w0;
       const sc = (P / 2 - 16) / a;
-      if (!w) return txt(`${fl(F[k])}  no rays`, 0);
+      const head = wL ? `${fl(F[fi])}  ${Math.round(l * 1000)} nm` : fl(F[fi]);
+      if (!w) return txt(`${head}  no rays`, 0);
       const m = Math.max(1e-3, ...w.opd.map(Math.abs));
       const cell = ((2 * a) / (sys.grid - 1)) * sc + 0.6;
       const mean = w.opd.reduce((s, v) => s + v, 0) / w.opd.length;
@@ -369,26 +438,43 @@ function renderPop(p) {
         pctx.fillStyle = heat(w.opd[n] / m);
         pctx.fillRect(ox + pp[0] * sc - cell / 2, oy - pp[1] * sc - cell / 2, cell, cell);
       });
-      txt(`${fl(F[k])}  PV ${nf(Math.max(...w.opd) - Math.min(...w.opd))} λ`, 0);
-      return txt(`RMS ${nf(Math.sqrt(w.opd.reduce((s, v) => s + (v - mean) ** 2, 0) / w.opd.length))} λ`, 1);
+      const pv = `PV ${waveText(Math.max(...w.opd) - Math.min(...w.opd), l, opts.uSurf)}`;
+      const rms = `RMS ${waveText(Math.sqrt(w.opd.reduce((s, v) => s + (v - mean) ** 2, 0) / w.opd.length), l, opts.uSurf)}`;
+      if (!wL) return (txt(`${head}  ${pv}`, 0), txt(rms, 1));
+      txt(head, 0, lamFc(l, fi));
+      txt(pv, 1);
+      return txt(rms, 2);
     }
     const multi = mode === 'spot' && BW.length && !back; // other wavelengths too: each in its colour
     const ds = [
-      ...fis.map(fi => ({ fi, l: sys.lambda, st: samp(fi), col: multi ? lamCol(sys.lambda) : fc(fi) })),
-      ...(multi ? BW.flatMap(w => fis.map(fi => ({ fi, l: w.l, st: sampW(w, fi), col: lamCol(w.l) }))) : []),
+      ...(!multi || LsV.includes(sys.lambda)
+        ? fis.map(fi => ({ fi, l: sys.lambda, st: samp(fi), col: fc(fi) }))
+        : []),
+      ...(multi
+        ? BW.filter(w => LsV.includes(w.l)).flatMap(w =>
+            fis.map(fi => ({ fi, l: w.l, st: sampW(w, fi), col: lamCol(w.l) })),
+          )
+        : []),
     ];
     const all = ds.flatMap(d => d.st.map(q => q.xy));
     const spot = mode === 'spot';
     const apR = surf && !spot ? S[i].ap : 0;
     const c = (spot || !apR) && all.length ? Optics.spot(all) : { cx: 0, cy: 0, rms: 0 }; // centre: aperture, else beam
-    const A =
-      spot && sys.airy && ds[0].st.length > 1
-        ? (0.61e-3 * sys.lambda) /
-          Optics.na(
-            ds[0].st.map(q => q.u),
-            ds[0].st[0].n,
-          )
-        : 0;
+    // the Airy disk at each wavelength, 0.61 λ/NA, its NA from that wavelength's rays, on that wavelength's own spot
+    const airy = !(spot && sys.airy)
+      ? []
+      : LsV.flatMap(l => {
+          const { st } = ds.find(d => d.l === l) ?? ds[0];
+          const NA =
+            st.length > 1 &&
+            Optics.na(
+              st.map(q => q.u),
+              st[0].n,
+            );
+          const m = Optics.spot(st.map(q => q.xy));
+          return NA ? [{ l, r: (0.61e-3 * l) / NA, at: [m.cx - c.cx, m.cy - c.cy] }] : [];
+        });
+    const A = Math.max(0, ...airy.map(z => z.r));
     const apX = (apR && S[i].apX) || 0; // (a rectangular aperture's half-width in x)
     const R = 1.1 * Math.max(A, apR, apX, ...all.map(p => Math.hypot(p[0] - c.cx, p[1] - c.cy))) || 1;
     const sc = (P / 2 - 16) / R;
@@ -405,10 +491,10 @@ function renderPop(p) {
       if (apX) pctx.strokeRect(ox - apX * sc, oy - apR * sc, 2 * apX * sc, 2 * apR * sc);
       else circle(apR, sc, []);
     }
-    if (A) {
-      pctx.strokeStyle = tok('--ink');
-      circle(A, sc, [3, 3]);
-    }
+    airy.forEach(z => {
+      pctx.strokeStyle = airy.length > 1 ? lamFc(z.l, fi) : tok('--ink');
+      circle(z.r, sc, [3, 3], z.at);
+    });
     ds.forEach(d => {
       pctx.fillStyle = d.col;
       d.st.forEach(({ xy: p }) =>
@@ -416,21 +502,41 @@ function renderPop(p) {
       );
     });
     // a spot's size: its RMS radius, or (File ▸ Options) the FWHM of a round Gaussian spot with that RMS radius
-    const size = d => (d.st.length ? spotSize(Optics.spot(d.st.map(q => q.xy)).rms, sys.fwhm) : 'no rays');
+    const U = { lat: opts.uLat, spot: opts.uSpot };
+    const ps = spot ? plate(fi) : 0; // (mm per rad here: spot sizes as angles, if chosen)
+    const xy = spot && opts.spotXY; // (sizes in x and y apart)
+    const psX = xy && ps ? plate(fi, 0) : 0;
+    const size = d => {
+      if (!d.st.length) return 'no rays';
+      const m = Optics.spot(d.st.map(q => q.xy));
+      return xy ? spotSizeXY(m.rx, m.ry, sys.fwhm, U, [psX, ps]) : spotSize(m.rms, sys.fwhm, U, ps);
+    };
+    const what = `${sys.fwhm ? 'FWHM' : 'RMS'}${xy ? ' x×y' : multi ? ' radius' : ''}`;
     if (multi) {
       // this field's spot at each wavelength, in its colour
-      txt(`${fl(F[fis[0]])}  ${sys.fwhm ? 'FWHM' : 'RMS radius'}`, 0);
+      txt(`${fl(F[fis[0]])}  ${what}`, 0);
       ds.forEach((d, n) => {
         pctx.fillStyle = d.col;
-        pctx.fillText(`${Math.round(d.l * 1000)} nm  ${size(d)}`, k * P + 4, P - 4 + 12 * (n + 1));
+        pctx.fillText(
+          `${Math.round(d.l * 1000)} nm${xy ? ' ' : '  '}${size(d)}`,
+          k * P + 4,
+          P - 4 + 12 * (n + 1),
+        );
       });
+    } else if (xy) {
+      txt(`${fl(F[fis[0]])}  ${what}`, 0);
+      txt(size(ds[0]), 1);
     } else
-      txt(
-        spot ? `${fl(F[fis[0]])}  ${sys.fwhm ? 'FWHM' : 'RMS'} ${size(ds[0])}` : `half-width ${nf(R / 1.1)}`,
-        0,
-      );
-    if (A && !multi) txt(`Airy r ${spotSize(A)}`, 1);
-    else if (surf && !spot && !apR && Math.hypot(c.cx, c.cy) > 1e-3 * a) txt(`off-centre ${nf(c.cy)}`, 1);
+      txt(spot ? `${fl(F[fis[0]])}  ${what} ${size(ds[0])}` : `half-width ${lenText(R / 1.1, opts.uLat)}`, 0);
+    const ar = airy.map(z => z.r);
+    const airyR =
+      ar.length > 1
+        ? `${spotSize(Math.min(...ar), false, U, ps).replace(/[^\d.]+$/, '')}–${spotSize(Math.max(...ar), false, U, ps)}` // (the range: one unit, to fit)
+        : ar.length && spotSize(ar[0], false, U, ps);
+    if (airyR)
+      txt(`Airy${ar.length > 1 ? '' : ' r'} ${airyR}`, multi ? ds.length + 1 : xy ? 2 : 1); // (a range: to fit)
+    else if (surf && !spot && !apR && Math.hypot(c.cx, c.cy) > 1e-3 * a)
+      txt(`off-centre ${lenText(c.cy, opts.uLat)}`, 1);
   });
   p.el.hidden = false;
   p.el.classList.toggle('pinned', on);
@@ -443,12 +549,6 @@ function renderPop(p) {
  *  from what would send it straight back along the light going out at the same plane (the outgoing wavefront's own tilt
  *  and curvature, fitted there): at the pupil, where the light went out as a perfect wave, exactly what an interferometer
  *  sees, tilt and focus included, so a decentred or defocused caliball shows its fringes. */
-/** A spot's size as the diagrams report it, with its unit (µm below 0.1 mm): its RMS radius r (mm), or (fwhm) the full
- *  width at half maximum of a round Gaussian spot with that RMS radius, 2 √(ln 2) r. */
-const spotSize = (r, fwhm) => {
-  const v = fwhm ? 2 * Math.sqrt(Math.LN2) * r : r;
-  return v < 0.1 ? `${nf(v * 1e3)} µm` : `${nf(v)} mm`;
-};
 const fringeCache = new Map();
 function fringes(fi, back, j, sAt) {
   const N = 49;

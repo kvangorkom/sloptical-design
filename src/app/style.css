@@ -272,6 +272,27 @@ main {
   padding: 1px 6px;
   font-size: 11px;
 }
+.popF {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-bottom: 3px;
+}
+.popF button {
+  padding: 0 5px;
+  font: 10px var(--mono);
+  opacity: 0.45;
+}
+.popF button[aria-pressed='true'] {
+  opacity: 1;
+}
+.popF i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 3px;
+}
 .pinned .popH {
   cursor: grab;
 }

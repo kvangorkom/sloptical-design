@@ -60,6 +60,8 @@ function viewerData() {
     pops: pinned.map(p => ({
       tgt: p.tgt,
       mode: p.mode ?? null,
+      ...(p.off.size && { off: [...p.off] }), // (the fields it hides)
+      ...(p.offL.size && { offL: [...p.offL] }), // (… and wavelengths)
       pos: [p.el.offsetLeft, p.el.offsetTop],
     })),
     watch: !$('watch').hidden && [$('watch').offsetLeft, $('watch').offsetTop], // (its place, when shown)
@@ -169,7 +171,15 @@ function viewerStart(D) {
   }
   for (const q of D.pops ?? []) {
     const p = makePop();
-    Object.assign(p, { tgt: q.tgt, mode: q.mode ?? undefined, pinned: true, docked: true, pos: q.pos });
+    Object.assign(p, {
+      tgt: q.tgt,
+      mode: q.mode ?? undefined,
+      pinned: true,
+      docked: true,
+      pos: q.pos,
+      off: new Set(q.off),
+      offL: new Set(q.offL),
+    });
     p.el.classList.add('docked', 'pinned');
     docks.push(p);
     renderPop(p);

@@ -353,6 +353,7 @@
           </div>
           <div class="popS"></div>
           <div class="popE" hidden></div>
+          <div class="popF" role="group" aria-label="Fields shown" hidden></div>
           <canvas></canvas></div
       ></template>
       <div
@@ -597,6 +598,27 @@
           <p class="note" id="oConeNote"></p>
         </fieldset>
         <fieldset class="opts">
+          <legend>Units of the readouts (popups, watch window)</legend>
+          <label title="Spot sizes, footprints, beam radii, half-widths, lateral colour"
+            >Lateral
+            <select id="oULat"></select
+          ></label>
+          <label title="Wavefront errors: PV and RMS on the WFE and Fringes tabs and in the watch window"
+            >Wavefront
+            <select id="oUSurf"></select
+          ></label>
+          <label
+            title="Spot sizes (RMS or FWHM) and Airy radii on spot diagrams, and the watch window's spot at the image: as a length, or as an angle on the sky through the plate scale where the spot is (fields given as angles)"
+            >Spot size
+            <select id="oUSpot"></select
+          ></label>
+          <label
+            title="Spot diagrams and the watch window give a spot's size in x and in y apart (x × y): its RMS spread along each, or, with Spot sizes as FWHM, the FWHM of a Gaussian with that spread"
+            ><input id="oSpotXY" type="checkbox" /> Spot sizes in x and y separately</label
+          >
+          <p class="note">The design itself (the surface table, distances) stays in mm.</p>
+        </fieldset>
+        <fieldset class="opts">
           <legend>Surface table</legend>
           <label
             ><input id="oAutoHide" type="checkbox" /> Auto-hide (T): tuck it into the edge of the window, and
@@ -766,6 +788,7 @@
     <script src="src/app/share.js"></script>
     <script src="src/app/presets.js"></script>
     <script src="src/app/state.js"></script>
+    <script src="src/app/units.js"></script>
     <script src="src/app/guard.js"></script>
     <script src="src/app/traced.js"></script>
     <script src="src/app/watch.js"></script>

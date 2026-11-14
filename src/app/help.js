@@ -96,11 +96,11 @@ function helpDialog(view = 'keys') {
     ],
     [
       'Popups',
-      'Values, footprint, spot, WFE and extension tabs for any surface or any point on the beam; click an optic to pin its popup on its Values tab and edit them there.',
+      'Values, footprint, spot, WFE and extension tabs for any surface or any point on the beam; click an optic to pin its popup on its Values tab and edit them there. A pinned popup’s chips show or hide each field (and, on Spot and WFE, each wavelength); with several wavelengths, the WFE tab has a row per wavelength (in its own waves) and the spot’s Airy disks are each wavelength’s, on its own spot.',
     ],
     [
       'Options',
-      'File ▸ Options… sets how overlapping cones mix (screen, plain transparency, multiply, additive, lighten, darken, exclusion or solid) and their opacity, in 3D and optionally in the planar view; remembered in this browser.',
+      'File ▸ Options… sets how overlapping cones mix (screen, plain transparency, multiply, additive, lighten, darken, exclusion or solid) and their opacity, in 3D and optionally in the planar view; and the units of the readouts in popups and the watch window: lateral lengths (mm, µm, m), wavefront errors (waves, mm, µm, m), and spot sizes, as lengths or as angles on the sky (degrees, arcminutes, arcseconds, radians, through the plate scale where the spot is), optionally in x and y separately (x × y: the RMS spread along each, or its FWHM). Remembered in this browser.',
     ],
     [
       'Field key',

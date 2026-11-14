@@ -439,10 +439,7 @@ describe('wavelength colours and spot sizes', () => {
       'sys',
       `${/function lamColor[^]*?\n}\n/.exec(state)[0]}${/function lamCol\([^]*?\n}\n/.exec(state)[0]}return lamCol;`,
     )(sys);
-  const spotSize = new Function(
-    'nf',
-    `${/const spotSize = [^]*?\n};\n/.exec(app('popups.js'))[0]}return spotSize;`,
-  )(v => String(+v.toPrecision(4)));
+  const { spotSize } = require('../src/app/units.js');
 
   test('wavelengths outside the visible, which would all look alike, each get a colour of their own', () => {
     const uv = [0.25, 0.18, 0.32];
