@@ -12,6 +12,7 @@
     dot,
     euler,
     unit,
+    toL,
     angleAt,
     foci,
     build,
@@ -43,7 +44,7 @@
   /** Apply every row's solves ({key: {type}}) and focus locks in row order, mutating rows. Each is a secant root find on the meridional
    *  paraxial curvature of the on-axis beam; R is solved as curvature so it can pass through flat. Returns the set of
    *  `${ri}${key}` with no solution (value left unchanged). Solves run one after another, so several can fight. */
-  function applySolves(rows) {
+  function applySolves(rows, { place } = {}) {
     unloop(rows);
     rooms(rows);
     const a = rows[0].ap;
@@ -56,6 +57,7 @@
       fails = new Set();
       rows.forEach((r, ri) => {
         if (r.room && !placeFlat(rows, ri)) fails.add(ri + 'room'); // a flat held in the room: placed on the beam as it now runs
+        if (place?.has(ri)) placeRow(rows, ri, place.get(ri)); // (and an optic held by the edit: see poseOf)
         for (const [k, sv] of Object.entries(r.solve ?? {})) {
           if (!solvesFor(rows, ri, k).includes(sv.type)) {
             delete r.solve[k];
@@ -254,6 +256,88 @@
     if (!s?.c || !F) return NaN;
     const u = ri ? S[ri - 1].uOut : [0, 0, 1];
     return dot(add(add(s.V, s.ez, 1 / s.c), F, -1), u);
+  }
+
+  // ── Optics held in the room. With Stigmatic on, an edit to one optic leaves the others where they are in the room
+  // (holding foci) or carries them with it (foci following), rather than letting them slide along a re-aimed axis ray:
+  // applySolves(rows, { place }) puts each row in `place` back at its pose, on the beam as it now arrives.
+
+  /** Surface s's pose in the room: its parent's vertex and frame [x, y, z] (a planar surface's x is the world's), where
+   *  on the parent the beam met it (d and zM, local: picks the same crossing when it is placed again), and its R and k. */
+  const poseOf = s => ({
+    V: [...s.V],
+    F: [s.ex ?? cross(s.ey, s.ez), s.ey, s.ez],
+    d: s.d,
+    zM: s.zM,
+    side: s.side,
+    R: s.R,
+    k: s.k,
+  });
+
+  /** Put row ri at `pose` (poseOf) in the room, on the beam as it now arrives: its frame by its tilts (and clock), its
+   *  vertex by the distance in (where the axis ray now meets the parent) and the off-axis value (where on the parent that
+   *  is: in 3D a turn of the clock brings a round surface's landing point back onto its y; a grating, a toroid or a
+   *  rectangular aperture keeps its clock, and its vertex may slide along its x). A distance in owned by a solve or
+   *  another row's lock, or a flat held in the room (row.room), is left alone; its own lock's values are set, and its
+   *  lock then has the last word (from the pose: where it already holds, nothing changes). False if the axis ray misses
+   *  the parent. Mutates rows. */
+  function placeRow(rows, ri, pose) {
+    const r = rows[ri];
+    const prev = rows[ri - 1];
+    if (r.room || prev.solve?.t || prev.lock?.vary?.includes('t')) return true;
+    const set = (o, k, v) => isFinite(v) && (o[k] = v); // (the same beam in gives the same values: passes settle)
+    if (r.lock) for (const k of ['R', 'k']) if (pose[k] !== undefined) r[k] = pose[k]; // (its lock starts from the shape it had)
+    const S = build(rows);
+    const q = S[ri - 1];
+    const O = ri > 1 ? S[ri - 2].P : [0, 0, 0];
+    const u = q.uIn;
+    const [ex, ey, ez] = pose.F;
+    const probe = { ...q, V: pose.V, ex, ey, ez, d: pose.d, zM: pose.zM, side: pose.side, ap: 0, apX: 0 };
+    Object.assign(probe, { mirror: true, gk: 0, para: false }); // (only where the ray meets it)
+    const h = Optics.hit(probe, { p: O, u, n: q.nIn });
+    if (!h) return false;
+    let L = toL(probe, add(h.p, pose.V, -1));
+    let F = pose.F;
+    const round = !q.tor && !r.lines && !(r.apX > 0); // (turning about its own axis changes nothing but the clock)
+    const three = is3D(rows) || Math.abs(ex[0] - 1) > 1e-12;
+    if (three && round && Math.abs(L[0]) > 1e-12 * (1 + Math.abs(L[1]))) {
+      const sg = Math.sign(pose.d) || 1;
+      const a = Math.atan2(-L[0], L[1]) + (sg < 0 ? Math.PI : 0);
+      const [co, si] = [Math.cos(a), Math.sin(a)];
+      F = [
+        add(
+          ex.map(v => v * co),
+          ey,
+          si,
+        ),
+        add(
+          ex.map(v => -v * si),
+          ey,
+          co,
+        ),
+        ez,
+      ];
+      L = [0, -L[0] * si + L[1] * co, L[2]];
+    }
+    if (!r.solve?.tilt && !r.solve?.tiltY && !r.solve?.clock) {
+      if (three) {
+        const [tl, ty, cl] = euler(
+          [q.exIn, q.eyIn, q.uIn].map(f => F.map(g => dot(f, g))),
+          [r.tilt ?? 0, r.tiltY || 0, r.clock || 0],
+        );
+        const snap = v => (Math.abs(v) < 1e-12 ? 0 : v);
+        set(r, 'tilt', tl);
+        if (snap(ty) || r.tiltY) set(r, 'tiltY', snap(ty));
+        if (snap(cl) || r.clock) set(r, 'clock', snap(cl));
+      } else {
+        const cur = r.tilt ?? 0;
+        set(r, 'tilt', cur + ((((angle(ez) - angle(u) - cur) % 360) + 540) % 360) - 180);
+      }
+      if (r.pivot) r.pivot.ref = r.tilt; // (posed where it is: a later tilt still swings about the pivot)
+    }
+    if (!r.solve?.d) set(r, 'd', r.oa === 'angle' ? angleAt(q.c, r.k, L[1], L[2]) : L[1]);
+    set(prev, 't', dot(add(h.p, O, -1), u));
+    return true;
   }
 
   const VARY = ['R', 'k', 'd', 'tilt', 't', 'tin', 'tiltY', 'clock'];
@@ -763,6 +847,8 @@
     unfold,
     fromRide,
     toRide,
+    poseOf,
+    placeRow,
   });
   if (typeof module === 'object') module.exports = Optics;
 })(typeof module === 'object' ? require('./analysis.js') : globalThis.Optics);

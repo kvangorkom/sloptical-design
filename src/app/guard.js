@@ -69,8 +69,12 @@ function guard(pre) {
     if (el?.matches?.('#tbl .num, .popP .num')) {
       el.value = show(el.dataset.k, sys.rows[el.closest('tr').dataset.i]?.[el.dataset.k]);
     }
-    const who = [...new Set([...bad, ...lost])].map(label).join(', ');
-    stigNote = `Refused: ${who} would stop imaging perfectly (Stigmatic is on)`;
+    const all = [...new Set([...bad, ...lost])];
+    const who = all.map(label).join(', ');
+    const held = stigMode() === 'hold' && all.every(i => lockMode(i + 1) === 'hold'); // (its image pinned in the room)
+    stigNote = held
+      ? `Refused: ${who} can’t hold ${all.length > 1 ? 'their images' : 'its image'} where ${all.length > 1 ? 'they are' : 'it is'} from there (Stigmatic holds foci; S lets them follow)`
+      : `Refused: ${who} would stop imaging perfectly (Stigmatic is on)`;
     return;
   }
   good = { json: JSON.stringify(sys), n: sys.rows.length, stig: now, fails: new Set(fails) };

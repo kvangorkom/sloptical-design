@@ -353,7 +353,7 @@ function load(o, keepView) {
 function layout() {
   const a = sys.rows[0].ap;
   const bundle = (pts, f) =>
-    pts.map(([x, y]) => [Optics.start(x, y, f, S.beam), ...Optics.trace(S, x, y, f)]);
+    pts.map(([x, y]) => clipped(S, [Optics.start(x, y, f, S.beam), ...Optics.trace(S, x, y, f)])); // (a lost ray marked where it stops)
   S = Optics.build(sys.rows);
   AX = [{ p: [0, 0, 0], u: [0, 0, 1] }, ...S.map(s => ({ p: s.P, u: s.uOut }))];
   T = sys.fields.map(f => bundle(Optics.fan(a, sys.rays), f));
@@ -386,7 +386,7 @@ function layout() {
       ? sys.lambdas.slice(1).map(l => {
           const Sl = Optics.atWavelength(S, sys.rows, l, sys.lambda);
           const bl = (pts, f) =>
-            pts.map(([x, y]) => [Optics.start(x, y, f, S.beam), ...Optics.trace(Sl, x, y, f)]);
+            pts.map(([x, y]) => clipped(Sl, [Optics.start(x, y, f, S.beam), ...Optics.trace(Sl, x, y, f)]));
           const [Tl, Bl] = [Optics.fan(a, sys.rays), Optics.grid(a, sys.grid)].map(p =>
             sys.fields.map(f => bl(p, f)),
           );
@@ -453,7 +453,9 @@ function update() {
     beamOut();
     const pre = sys.rows.map(ownVals);
     stig3D();
-    fails = Optics.applySolves(sys.rows);
+    stigEdited();
+    const carry = stigCarry(); // (Stigmatic: the optics after the one edited stay in the room, or follow its image)
+    fails = carry ? carry() : Optics.applySolves(sys.rows);
     guard(pre);
     if (sys.configs) {
       Optics.writeBack(sys); // the edit, into the configuration(s) it belongs to
@@ -501,9 +503,14 @@ function update() {
  *  settle) when there are any. Values are in the watch window (W), which shows only what is asked for. */
 function quickLook() {
   const lost = sys.fields
-    .map((f, j) => [f, 1 - B[j].filter(r => r.length > S.length).length / B[j].length])
-    .filter(([, l]) => l > 0)
-    .map(([f, l]) => `${fl(f)}: ${Math.round(100 * l)}% of rays lost`);
+    .map((f, j) => [f, B[j].filter(r => r.length <= S.length), B[j].length])
+    .filter(([, L]) => L.length)
+    .map(([f, L, n]) => {
+      const at = new Map(); // where they are lost: the surfaces that stop them, the most first
+      L.forEach(r => at.set(r.length - 1, (at.get(r.length - 1) ?? 0) + 1));
+      const who = [...at].sort((p, q) => q[1] - p[1]).map(([i]) => label(i));
+      return `${fl(f)}: ${Math.max(1, Math.round((100 * L.length) / n))}% of rays lost at ${who.slice(0, 2).join(', ')}${who.length > 2 ? ', …' : ''}`;
+    });
   const solves = sys.rows.flatMap((r, ri) =>
     Object.keys(r.solve ?? {}).map(k => `${label(ri - 1)} ${ALLCOLS.find(c => c[0] === k)[1]}`),
   );

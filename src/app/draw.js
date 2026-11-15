@@ -20,7 +20,8 @@ function cell(A, B, C, D) {
   return [ccw(A, Xp, D), ccw(Xp, B, C)];
 }
 
-/** A field's beam as polygons for one nonzero fill, from its fan of rays (device points; null = vignetted). Within each
+/** A field's beam as polygons for one nonzero fill, from its fan of rays (device points, each ray as far as it gets: a lost
+ *  one to where it is stopped; null: none). Each stretch is drawn of the rays that reach its end. Within each
  *  stretch between two surfaces where no two neighbouring rays cross, the union of the thin cells between them is simply
  *  the region from the first ray to the last, so it is one polygon (the rays' points on the surface in, back along the
  *  surface out). Only stretches where rays do cross (at a focus or caustic) are drawn cell by cell. This keeps the painted
@@ -34,17 +35,18 @@ function coneShape(sp) {
     }, 0) > 0
       ? P
       : P.reverse();
-  for (let k0 = 0; k0 < sp.length;) {
-    // runs of consecutive unvignetted rays
-    if (!sp[k0]) {
-      k0++;
-      continue;
-    }
-    let k1 = k0;
-    while (sp[k1 + 1]) k1++;
-    const run = sp.slice(k0, k1 + 1);
-    if (run.length > 1)
-      for (let i = 1; i < run[0].length; i++) {
+  const n = Math.max(0, ...sp.map(r => r?.length ?? 0));
+  for (let i = 1; i < n; i++)
+    for (let k0 = 0; k0 < sp.length;) {
+      // runs of consecutive rays that reach the stretch's end
+      if (!(sp[k0]?.length > i)) {
+        k0++;
+        continue;
+      }
+      let k1 = k0;
+      while (sp[k1 + 1]?.length > i) k1++;
+      const run = sp.slice(k0, k1 + 1);
+      if (run.length > 1) {
         const cells = [];
         for (let k = 1; k < run.length; k++)
           cells.push(cell(run[k - 1][i - 1], run[k - 1][i], run[k][i], run[k][i - 1]));
@@ -52,8 +54,8 @@ function coneShape(sp) {
           polys.push(ccw([...run.map(r => r[i - 1]), ...run.map(r => r[i]).reverse()]));
         else polys.push(...cells.flat());
       }
-    k0 = k1 + 1;
-  }
+      k0 = k1 + 1;
+    }
   return polys;
 }
 
@@ -173,10 +175,12 @@ function drawRange(range) {
   const a = Math.max(-1, Math.min(range?.[0] ?? -1, n - 1));
   const b = Math.max(a, Math.min(range?.[1] ?? n - 1, n - 1));
   const inR = i => i >= a && i <= b;
-  const ray = (f, rs) =>
-    a < 0
-      ? [...(v ? [] : src(f)), ...rs.slice(v, b + 2)].map(q => q.p ?? q)
-      : rs.slice(a + 1, b + 2).map(q => q.p); // rs: [start, after S0, …]
+  const ray = (f, rs) => {
+    const R = rs.clip ? [...rs, rs.clip] : rs; // (a lost ray: on to where it is stopped)
+    return a < 0
+      ? [...(v ? [] : src(f)), ...R.slice(v, b + 2)].map(q => q.p ?? q)
+      : R.slice(a + 1, b + 2).map(q => q.p ?? q);
+  }; // rs: [start, after S0, …]
   const cone = (f, r) => {
     const k = src(f).length;
     return a < 0 ? r.slice(v && k + 1, k + b + 2) : r.slice(k + a + 1, k + b + 2);
@@ -614,7 +618,7 @@ function solids3(g, M, o, D) {
       const Rs = bs.map(b => withS(b.S, () => ringC()[b.j].map(r => r && b.D.cone(sys.fields[b.j], r))));
       const Ls = Rs.map(R => R.filter(Boolean));
       const ok = Ls.filter(L => L.length);
-      const m = ok.length ? Math.min(...ok.map(L => Math.min(...L.map(r => r.length)))) : 0;
+      const m = ok.length ? Math.max(...ok.map(L => Math.max(...L.map(r => r.length)))) : 0; // (each stretch: the rays that reach its end)
       let P2 = null;
       const flat = () => (P2 ??= Rs.map(R => R.map(r => r && r.map(M)))); // (orthographic: each ray point mapped once a frame)
       const steps = cone.moving ? 8 : 16; // (fewer stations while the view moves)
@@ -622,14 +626,16 @@ function solids3(g, M, o, D) {
         let P = null;
         const polys = () =>
           (P ??= bs.map((b, q) => {
-            const L = Ls[q];
+            const L = Ls[q].filter(r => r.length > k);
             if (!L.length) return null;
             const F = cam.persp ? null : flat()[q];
             const use = withS(b.S, () => edgeRays(b.j, k, Rs[q]));
             const pick = A => A.map((r, n) => (use.has(n) ? r : null));
             const R = pick(Rs[q]);
             const F2 = F && pick(F);
-            const ends = [k - 1, k].map(n => (F ? F.filter(Boolean).map(r => r[n]) : L.map(r => M(r[n])))); // (every ray's)
+            const ends = [k - 1, k].map(n =>
+              F ? F.filter(r => r?.length > k).map(r => r[n]) : L.map(r => M(r[n])),
+            ); // (every ray's)
             return View3D.beamHulls(R, M, steps, k, F2, ends);
           }));
         const paint = (pen, alpha) =>
@@ -638,7 +644,7 @@ function solids3(g, M, o, D) {
             if (P[q]) pen.fill(P[q], { color: bs[q].col, alpha, blend: mix.blend });
           });
         items.push([
-          mean(ok.flatMap(L => L.flatMap(r => [r[k - 1], r[k]]))),
+          mean(ok.flatMap(L => L.flatMap(r => (r.length > k ? [r[k - 1], r[k]] : [])))),
           () => paint(g, mix.alpha),
           { polys, paint },
         ]);

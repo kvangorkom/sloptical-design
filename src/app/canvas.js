@@ -252,6 +252,8 @@ cv.onpointermove = e => {
     const dx = e.offsetX - drag.x;
     const dy = e.offsetY - drag.y;
     if (!(drag.moved ||= Math.hypot(dx, dy) > 3)) return;
+    if (drag.rows0 && !drag.took && (drag.took = true) && stigTake(drag.i + 1, S))
+      drag.rows0 = structuredClone(sys.rows); // (moving now: see stigTake)
     if (drag.orbit) {
       drag.x = e.offsetX;
       drag.y = e.offsetY;
@@ -548,9 +550,10 @@ function restigmatize(only = () => true) {
 function stig3D(rows = sys.rows) {
   if (!$('stig').checked || !Optics.is3D(rows)) return false;
   let n = 0;
+  let St = null; // (these rows' own surfaces: the drawn layout's can be another design's, just loaded, with fewer)
   rows.forEach((r, ri) => {
     const L = r.lock;
-    if (!ri || !L || L.picked || !stigLocked(ri)) return;
+    if (!ri || !L || L.picked || !stigLocked(ri, (St ??= Optics.build(rows)))) return;
     const add = Optics.stigVary(rows, ri).filter(
       k => (k === 'tiltY' || k === 'clock') && !L.vary?.includes(k),
     );
@@ -574,6 +577,109 @@ function matchStigMode() {
   if (!$('stig').checked) return 0;
   const m = stigMode();
   return restigmatize(ri => (lockMode(ri) ?? m) !== m);
+}
+/** With Stigmatic on, the row an edit changed (its own values, or the distance in that places it), against the state it
+ *  started from: the drag's start, or the last accepted state. Null when there is none, or optics were added or removed. */
+function edited() {
+  if (!$('stig').checked) return null;
+  const R = sys.rows;
+  const ref = drag?.rows0 ?? (good && JSON.parse(good.json).rows);
+  if (!ref || ref.length !== R.length) return null;
+  const own = r => JSON.stringify({ ...r, t: 0, name: 0, lock: 0, solve: 0, room: 0 });
+  for (let ri = 1; ri < R.length; ri++)
+    if (R[ri - 1].t !== ref[ri - 1].t || own(R[ri]) !== own(ref[ri])) return { e: ri, ref };
+  return null;
+}
+/** With Stigmatic on, a curved mirror imaging perfectly but not locked (a design opened as it was saved), as an edit
+ *  moves or turns it, first takes Stigmatic's lock, made where it is in St (rows: where it goes): so it holds its image,
+ *  or carries it, as the mode says, rather than leaving it behind. Mirrors that don't image perfectly alone (a TMA's)
+ *  stay as they are. Returns whether it locked one. */
+function stigTake(ri, St, rows = sys.rows) {
+  const r = rows[ri];
+  if (!$('stig').checked || r?.type !== 'mirror' || !r.R || r.lock?.f1 || r.lock?.f2) return false;
+  return !!Optics.stigmatic(St, ri - 1) && stigLock(ri, St, rows);
+}
+/** A typed edit to such a mirror (a drag takes the lock as it starts): locked as it was, the values typed kept. */
+function stigEdited() {
+  const ed = !drag?.rows0 && edited();
+  if (!ed || ed.ref[ed.e].lock) return;
+  const r = sys.rows[ed.e];
+  const typed = Optics.VARY.filter(k => r[k] !== ed.ref[ed.e][k]);
+  if (stigTake(ed.e, Optics.build(ed.ref))) typed.forEach(k => Optics.unvary(sys.rows, ed.e, k));
+}
+/** With Stigmatic on, where an edit leaves the optics after the one it changed. Holding foci, they stay where they are in
+ *  the room: an image held stays where they look for it, so they see the same light (and where it can't be, the light
+ *  moves on them, as it would on a bench). Following, they keep their place relative to its image and the beam into it:
+ *  moved with the image (the image riding with a mirror, or wherever a flat or a lens now puts it; collimated, the
+ *  point where the beam leaves) and turned as the beam turned, so the rest of the system carries on as it was. A lens
+ *  or prism (the surfaces up to where the light is back in the medium it came from) moves as one piece with its first
+ *  surface. Riding images after it are held where that puts them for the solve, and ride again after. Returns a solve
+ *  in place of applySolves (its fails), or null when there is nothing to place (no edit found: see edited(), or the last
+ *  surface edited). */
+function stigCarry() {
+  const ed = edited();
+  if (!ed || ed.e === sys.rows.length - 1) return null;
+  const { e, ref } = ed;
+  const R = sys.rows;
+  const { add, dot, cross, turn, unit, poseOf, fromRide, toRide, inFocus, applySolves } = Optics;
+  return () => {
+    const Sr = Optics.build(ref);
+    let j = e; // the last surface of the element edited
+    while (j < R.length - 1 && Sr[j - 1].nOut !== Sr[e - 1].nIn) j++;
+    let T = p => p; // where a point in the room goes (holding: nowhere)
+    let Tu = v => v; // and a direction
+    let Te = p => p; // a surface of the element itself
+    let Teu = v => v;
+    if (stigMode() === 'follow') {
+      applySolves(R); // the edited optic as its own solves leave it (the rest still on the beam, for now)
+      const S1 = Optics.build(R);
+      const [a, b] = [Sr, S1].map(S => poseOf(S[e - 1]));
+      Teu = v => b.F.reduce((w, f, k) => add(w, f, dot(v, a.F[k])), [0, 0, 0]);
+      Te = p => add(b.V, Teu(add(p, a.V, -1)));
+      const k = cross(Sr[j - 1].uOut, S1[j - 1].uOut);
+      const ang = Math.atan2(Math.hypot(...k), dot(Sr[j - 1].uOut, S1[j - 1].uOut));
+      if (ang > 1e-15) Tu = v => turn(v, unit(k), ang);
+      const pin = j === e && [R[e].lock?.f1, R[e].lock?.f2].find(t => t?.at === 'pt' && t.ride);
+      const pin0 = pin && [ref[e].lock?.f1, ref[e].lock?.f2].find(t => t?.at === 'pt' && t.ride);
+      const img = S => {
+        const r = Optics.trace(S, 0, S.ap / 2, 0, j)[j - 1]; // (a beam converging under 0.1 mrad: collimated)
+        return r && Math.acos(Math.min(1, dot(r.u, S[j - 1].uOut))) > 1e-4 ? inFocus(S, j) : null;
+      };
+      let [o0, o1] = pin0
+        ? [fromRide(Sr, e - 1, pin0.ride), fromRide(S1, e - 1, pin.ride)]
+        : [img(Sr), img(S1)];
+      if (!o0 || !o1) [o0, o1] = [Sr[j - 1].P, S1[j - 1].P]; // (collimated out: from where it leaves)
+      T = p => add(o1, Tu(add(p, o0, -1)));
+    }
+    const place = new Map();
+    for (let ri = e + 1; ri < R.length; ri++) {
+      const P = poseOf(Sr[ri - 1]);
+      const [f, fu] = ri <= j ? [Te, Teu] : [T, Tu];
+      place.set(ri, { ...P, V: f(P.V), F: P.F.map(fu) });
+    }
+    const rides = [];
+    for (let ri = e + 1; ri < R.length; ri++)
+      for (const f of ['f1', 'f2']) {
+        const tg = R[ri].lock?.[f];
+        const tg0 = ref[ri].lock?.[f];
+        if (!tg?.ride || !tg0?.ride || tg.at !== tg0.at) continue;
+        const Q = fromRide(Sr, ri - 1, tg0.ride);
+        R[ri].lock[f] =
+          tg.at === 'inf' ? { at: 'inf', u: unit(Tu(add(Q, Sr[ri - 1].P, -1))) } : { at: 'pt', p: T(Q) };
+        rides.push([ri, f]);
+      }
+    const out = applySolves(R, { place });
+    const S2 = Optics.build(R);
+    for (const [ri, f] of rides) {
+      const tg = R[ri].lock?.[f];
+      if (tg)
+        R[ri].lock[f] = {
+          at: tg.at,
+          ride: toRide(S2, ri - 1, tg.at === 'inf' ? add(S2[ri - 1].P, tg.u) : tg.p),
+        };
+    }
+    return out;
+  };
 }
 function insertAt(mx, my, kind) {
   const hit = axisAt(mx, my);

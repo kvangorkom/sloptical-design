@@ -92,18 +92,15 @@
   /** A beam between consecutive points of its rays as convex pieces (screen points from M), stretch by stretch: their union is
    *  the beam's outline from any direction. Each stretch is cut at `steps` even stations and also where the beam is narrowest,
    *  in space and as drawn (each a least-squares minimum, the rays being straight), so a focus inside a stretch pinches to a
-   *  point instead of being bridged by a piece across it. rays: world point lists or null. With `stretch`, only that one (1…).
+   *  point instead of being bridged by a piece across it. rays: world point lists (each as far as it gets: a stretch is made of the rays that reach its end) or null. With `stretch`, only that one (1…).
    *  With `flat` (the rays' points already mapped by M, when M is affine: an orthographic view), stations are interpolated
    *  on the screen instead of being mapped one by one, which is exact and much faster. ends: [screen points where the stretch
    *  starts, where it ends], more than these rays' own (every ray's, when `rays` are only the beam's edge): the outline then
    *  reaches them too, so it follows a curved optic to its vertex instead of stopping flat across its rim. */
   function beamHulls(rays, M, steps = 24, stretch, flat, ends) {
-    const keep = rays.map(Boolean);
-    const R = rays.filter(Boolean);
-    const F = flat && flat.filter((_, k) => keep[k]);
-    const n = Math.min(...R.map(r => r.length));
     const out = [];
-    if (!R.length) return out;
+    if (!rays.some(Boolean)) return out;
+    const n = Math.max(...rays.map(r => r?.length ?? 0));
     const narrowest = (A, B) => {
       const d = A[0].length;
       const a = Array(d).fill(0);
@@ -127,6 +124,10 @@
       return den > 0 ? -num / den : NaN;
     };
     for (let i = stretch ?? 1; i < (stretch ? stretch + 1 : n); i++) {
+      const keep = rays.map(r => r?.length > i); // (the rays that reach the stretch's end)
+      const R = rays.filter((_, k) => keep[k]);
+      const F = flat && flat.filter((_, k) => keep[k]);
+      if (!R.length) continue;
       const A = R.map(r => r[i - 1]);
       const B = R.map(r => r[i]);
       const A2 = F ? F.map(r => r[i - 1]) : A.map(M);
