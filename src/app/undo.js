@@ -35,11 +35,13 @@ function step(from, to) {
   if (!from.length) return;
   to.push(hist.cur);
   hist.lock = true;
+  const sel = selKeep(); // (the table's selection stays on its surfaces, wherever they are now)
   try {
     load(JSON.parse(from.pop()), true);
   } finally {
     hist.lock = false;
   }
+  sel();
   hist.cur = JSON.stringify(sys);
   commit();
   record(hist.cur);

@@ -235,6 +235,115 @@
     return R;
   }
 
-  Object.assign(Optics, { moveOptic, placeVertex, rows3, turnOptic, offAxisAs, heldD, tiltOptic });
+  /** Row indices of a row's references (lock targets, a held point's space, pivots) through f: f(at) is the new value,
+   *  null drops the reference. Mutates and returns the row. (Configurations map them to '@' + id and back with it.) */
+  function mapRefs(row, f) {
+    for (const k of ['f1', 'f2']) {
+      const t = row.lock?.[k];
+      if (t && t.at !== undefined) {
+        const v = f(t.at);
+        if (v === null) delete row.lock[k];
+        else t.at = v;
+      }
+      if (t && t.space !== undefined) {
+        // a held point's space (after surface `space`): by its row, like a target
+        const v = f(Number.isInteger(t.space) ? t.space + 1 : t.space);
+        if (v === null) delete t.space;
+        else t.space = Number.isInteger(v) ? v - 1 : v;
+      }
+    }
+    if (row.pivot && row.pivot.at !== undefined && row.pivot.at !== 'coc') {
+      const v = f(row.pivot.at);
+      if (v === null) delete row.pivot;
+      else row.pivot.at = v;
+    }
+    return row;
+  }
+
+  /** The index of the light after each row (a mirror keeps it; an ideal lens without one too). */
+  const indices = rows => {
+    let n = 1;
+    return rows.map(
+      (r, i) => (n = r.type === 'mirror' && i ? n : r.type === 'paraxial' && !r.n ? n : (r.n ?? 1)),
+    );
+  };
+
+  /** Move rows `sel` (indices ≥ 1, any set) to the gap after row `after`, as one block: rows apart are gathered in order,
+   *  each keeping its axial offset from the first (sums of t). Where they leave, the gaps close as a delete closes them
+   *  (the distance joins the row before), so the optics after stay put along the axis. In the gap they go to (T, after
+   *  row `after`) the block, of length L, is centred: (T − L)/2 either side when it fits, else T/2 either side (what
+   *  follows is pushed on by the block). After the last row it keeps the gap it had before it. Distances are taken along
+   *  the light (t after an odd number of mirrors is negative), so a lens taken past a fold turns with it. References follow their
+   *  rows; a solve or lock variation on a gap that was split or merged is dropped. `after` in the selection: the row
+   *  before it that isn't. Leaves `rows` unchanged; returns { rows, map (old index → new), note } — note when the
+   *  block leaves the light in another index than it finds it (there or where it was). */
+  function moveRows(rows, sel, after) {
+    const N = rows.length;
+    const S = new Set([...sel].filter(i => Number.isInteger(i) && i >= 1 && i < N));
+    while (S.has(after)) after--;
+    const ids = [...S].sort((a, b) => a - b);
+    const rest = rows.map((_, i) => i).filter(i => !S.has(i));
+    const at = rest.indexOf(after);
+    const order = [...rest.slice(0, at + 1), ...ids, ...rest.slice(at + 1)];
+    const map = [];
+    order.forEach((o, i) => (map[o] = i));
+    if (!ids.length || at < 0 || order.every((o, i) => o === i))
+      return { rows: structuredClone(rows), map: rows.map((_, i) => i), note: '' };
+    // positions along the light: each t runs along the axis ray as it leaves its row, after a mirror as before it, so a
+    // block keeps its own distances wherever it goes (its surfaces are posed relative to the light arriving, as well)
+    const u = rows.map(r => r.t ?? 0);
+    const z = [0];
+    for (let i = 1; i < N; i++) z[i] = z[i - 1] + u[i - 1]; // positions along the light
+    const zEnd = z[N - 1] + u[N - 1];
+    const R = order.map(o =>
+      mapRefs(structuredClone(rows[o]), v => (Number.isInteger(v) ? (map[v] ?? null) : v)),
+    );
+    // the rows left: each up to the next one left (the closed gaps)
+    rest.forEach((o, k) => (R[map[o]].t = (k + 1 < rest.length ? z[rest[k + 1]] : zEnd) - z[o]));
+    // the block, inside
+    ids.forEach((o, k) => k + 1 < ids.length && (R[map[o]].t = z[ids[k + 1]] - z[o]));
+    const L = z[ids.at(-1)] - z[ids[0]];
+    const a = R[map[after]];
+    const last = R[map[ids.at(-1)]];
+    if (at === rest.length - 1) {
+      last.t = a.t; // at the end: the block takes the last row's distance out, and the gap it had before it
+      a.t = u[ids[0] - 1];
+    } else {
+      const T = a.t;
+      const fits = T === 0 ? L === 0 : Math.sign(T) === Math.sign(L || T) && Math.abs(T) >= Math.abs(L);
+      a.t = last.t = fits ? (T - L) / 2 : T / 2;
+    }
+    R.forEach(r => (r.t += 0)); // (+0: not −0)
+    // gaps split or merged: their solves and lock variations go (a solve would move what was just placed)
+    R.forEach((r, i) => {
+      if ((order[i + 1] ?? N) === order[i] + 1) return;
+      if (r.solve) delete r.solve.t;
+      unvary(R, i, 't');
+    });
+    const n0 = indices(rows);
+    const n1 = indices(R);
+    const fmt = n => +n.toFixed(4);
+    const found = [n0[ids[0] - 1], n1[map[ids[0]] - 1]];
+    const left = [n0[ids.at(-1)], n1[map[ids.at(-1)]]];
+    const note =
+      found[1] !== left[1]
+        ? `the light leaves them in n = ${fmt(left[1])}, not the ${fmt(found[1])} they now sit in`
+        : found[0] !== left[0]
+          ? `where they were, the light is now in n = ${fmt(found[0])}, not ${fmt(left[0])}`
+          : '';
+    return { rows: R, map, note };
+  }
+
+  Object.assign(Optics, {
+    moveOptic,
+    placeVertex,
+    rows3,
+    turnOptic,
+    offAxisAs,
+    heldD,
+    tiltOptic,
+    mapRefs,
+    moveRows,
+  });
   if (typeof module === 'object') module.exports = Optics;
 })(typeof module === 'object' ? require('./solves.js') : globalThis.Optics);

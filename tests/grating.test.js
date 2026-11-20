@@ -220,7 +220,10 @@ describe('Zemax import: a spectropolarimeter’s surfaces', () => {
 
   test('birefringent surfaces: the ordinary or extraordinary index by mode, each polarisation a configuration', () => {
     const im = O.fromZemax(wollaston());
-    assert.ok(!im.warnings.some(w => /BIRE|MGF2|crystal/.test(w)), im.warnings.join('; '));
+    assert.ok(
+      !im.warnings.some(w => /BIRE|MGF2|crystal/.test(w) && !/not in this tool/.test(w)),
+      im.warnings.join('; '),
+    );
     const rows = k => O.configRows({ configs: im.configs }, k);
     const n = (k, name) => rows(k).find(r => r.name === name).n;
     near(n(0, 'Plate'), mgf2.o, 2e-5, 'a plain surface into the crystal: ordinary');
@@ -251,13 +254,16 @@ describe('Zemax import: a spectropolarimeter’s surfaces', () => {
     near(O.atWavelength(O.build(rows), rows, 0.2, 0.25)[0].n, r2.n, 1e-12);
   });
 
-  test('a crystal with no data, or with its axis along the beam: said so', () => {
+  test('a crystal with no data: said so; with its axis along the beam: traced (tests/birefringence.test.js)', () => {
     assert.ok(O.fromZemax(wollaston('CALCITE')).warnings.some(w => /CALCITE: no crystal data/.test(w)));
+    const im = O.fromZemax(wollaston('MGF2_LI', 'PARM 4 1'));
     assert.ok(
-      O.fromZemax(wollaston('MGF2_LI', 'PARM 4 1')).warnings.some(w =>
-        /W1: the crystal axis is not across the beam/.test(w),
-      ),
+      !im.warnings.some(w => /crystal/.test(w) && !/not in this tool/.test(w)),
+      im.warnings.join('; '),
     );
+    const W1 = O.configRows({ configs: im.configs }, 1).find(r => r.name === 'W1'); // (extraordinary there)
+    near(Math.abs(W1.cax[2]), 1, 1e-12, 'its axis along its own z');
+    near(W1.no, mgf2.o, 2e-5);
   });
 
   // a telescope with a non-sequential group (drawn hardware) at the primary's vertex, behind where its rays reflect

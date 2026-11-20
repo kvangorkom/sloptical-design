@@ -171,7 +171,7 @@ describe('Zemax import: real OpticStudio files', () => {
     near(b[4].t, 45, 0.05, 'THIC (along the axis ray, which the tilted plate shifts)');
     near(a[3].R, -400, 1e-9);
     near(b[5].R, -200, 1e-9, 'CRVT');
-    near(b[2].n, 1.62004, 1e-5, 'GLSS: F2');
+    near(b[2].n, O.sellN(O.SELL.F2, 0.63), 1e-12, 'GLSS: F2, at configuration 2’s primary wavelength');
     near(b[2].tilt, 2, 1e-9, 'PRAM: the break tilts the plate in configuration 2');
     assert.ok(!a[2].tilt);
     assert.deepEqual(

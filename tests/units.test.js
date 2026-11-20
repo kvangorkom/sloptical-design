@@ -1,7 +1,7 @@
 // The readouts' units (src/app/units.js, File ▸ Options ▸ Units). Run: node --test
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { lenText, waveText, spotSize, spotSizeXY } = require('../src/app/units.js');
+const { lenText, waveText, spotSize, spotSizeXY, xyText } = require('../src/app/units.js');
 const O = require('../src/engine');
 
 test('lateral lengths: auto (µm below 0.1 mm), mm, µm, m', () => {
@@ -56,4 +56,15 @@ test('spot sizes in x and y apart: RMS spreads, or each one’s Gaussian FWHM; a
     '4.85×4.85 µm',
     'no plate scale: lengths',
   );
+});
+
+test('hover readouts: a plot point in the units chosen, to the pixel', () => {
+  // auto: by the plot's half-width (a 50 µm spot reads in µm across it), decimals to a pixel's size
+  assert.equal(xyText(0.0123, -0.004, { R: 0.05, px: 0.0005 }), 'x 12.3  y -4.0 µm');
+  assert.equal(xyText(1.234, -0.0001, { R: 5, px: 0.04 }), 'x 1.23  y 0.00 mm'); // (no −0)
+  assert.equal(xyText(1.234, 2, { u: { lat: 'um' }, R: 5, px: 0.04 }), 'x 1234  y 2000 µm');
+  // angles through the plate scales (f = 1000 mm: 4.848 µm is 1″), from the centroid
+  const r = (1000 * Math.PI) / 648000;
+  assert.equal(xyText(r, -2 * r, { u: { spot: 'arcsec' }, k: [1000, 1000], d: 'Δ' }), 'Δx 1  Δy -2″');
+  assert.equal(xyText(r, 0, { u: { spot: 'arcsec', lat: 'mm' } }), 'x 0.004848  y 0 mm'); // (no plate scale: lengths)
 });

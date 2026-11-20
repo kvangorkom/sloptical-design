@@ -43,7 +43,7 @@
       const where = three
         ? `${vec(s.V)}, (${[0, 1, 2].map(r => vec([ex[r], s.ey[r], s.ez[r]])).join(', ')})`
         : `${py(s.V[1])}, ${py(s.V[2])}, ${py(Math.atan2(-s.ez[1], s.ez[2]))}`;
-      return `    (${JSON.stringify(uniq(s.name || 'S' + (i + 1)))}, "${kind}", ${where}, ${py(s.c ? 1 / s.c : 0)}, ${py(s.k)}, ${py(s.nIn)}, ${py(s.nOut)}),`;
+      return `    (${JSON.stringify(uniq(s.name || 'S' + (i + 1)))}, "${kind}", ${where}, ${py(s.c ? 1 / s.c : 0)}, ${py(s.k)}, ${py(Optics.nOf(s, true))}, ${py(Optics.nOf(s))}),`;
     });
     // optiland counts a grating's order along the surface's −y (reflective) or +y (transmissive), as traced against it
     const gratings = S.flatMap((s, i) =>

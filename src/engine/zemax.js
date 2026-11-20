@@ -25,7 +25,31 @@
     inFocus,
     asphA,
     asphRow,
+    nAt,
+    sellN,
   } = Optics;
+  /** A model glass's n_d, from its index n at the primary wavelength lam (µm) by this tool's dispersion law (OpticStudio
+   *  takes a model glass's n at the d line; a row's n is its index at the primary). */
+  const nD = (n, abbe, lam) =>
+    abbe ? 1 + (n - 1) / (1 + (lam ** -2 - 0.5875618 ** -2) / abbe / (0.4861327 ** -2 - 0.6562725 ** -2)) : n; // (the inverse of nAt(n_d, abbe, lam, λ_d))
+  /** The Abbe number (d line) of Sellmeier terms c. */
+  const vdOf = c => (sellN(c, 0.5875618) - 1) / (sellN(c, 0.4861327) - sellN(c, 0.6562725));
+  /** The GLAS line of a medium of index n at the primary wavelength lam (µm), dispersed as row r says: a Schott glass by its
+   *  name (r.glass, or the N- glass with its very terms: BK7 as N-BK7; the file names only the SCHOTT catalogue, where
+   *  older glasses may be missing) while n is still its index there; else a model glass, its n_d by the row's Sellmeier
+   *  terms (r.sell) or the inverse of this tool's law (nD), its V_d the row's Abbe number or the terms'. */
+  function glasLine(n, r, lam) {
+    const E = v => (+v).toExponential(15);
+    if (n === 1) return [];
+    const c = r?.glass && SELL[r.glass];
+    const name = c && Object.keys(SELL).find(k => /^N-/.test(k) && SELL[k] === c);
+    if (name && !r.cax && Math.abs(n - sellN(c, lam)) < 1e-9)
+      return [`GLAS ${name} 0 0 ${E(sellN(c, 0.5875618))} ${E(vdOf(c))} 0 0 0 0 0 0`];
+    const v = r?.abbe || (r?.sell && vdOf(r.sell));
+    if (!v) return [`GLAS ___BLANK 1 0 ${E(n)} 1.0E+6 0 0 0 0 0 0`];
+    const nd = r.sell ? n - sellN(r.sell, lam) + sellN(r.sell, 0.5875618) : nD(n, v, lam);
+    return [`GLAS ___BLANK 1 0 ${E(nd)} ${E(v)} 0 0 0 0 0 0`];
+  }
 
   /** A grating's lines for a .zmx (a Diffraction Grating surface: lines/µm, then the order, which changes sign with the
    *  surface's y, g = −1 in a flipped frame). Its grooves lie along the surface's x (a `groove` turn isn't written). */
@@ -62,6 +86,11 @@
    *  thicknesses come out negative; a 45° fold exports as the usual CB, mirror, CB, negative thickness. OpticStudio tilts
    *  are right-handed about +x, which in this tool's y-up, z-right view is clockwise: tilt x = −(CCW turn). A double pass
    *  is written by zemaxConfigs: the way back as surfaces of its own. */
+  /** The index after surface s (before it: in) as exports write it: a crystal's principal index nₑ (exports carry no
+   *  birefringence: an extraordinary ray is written as an isotropic glass of that index), else the axis ray's. */
+  const nOf = (s, before) => (before ? (s.xIn?.ne ?? s.nIn) : (s.xOut?.ne ?? s.nOut));
+  /** Whether rows put light into a crystal as its extraordinary ray (which exports write as isotropic nₑ). */
+  const crystals = rows => rows.some(r => r.cax && r.no);
   function zemax(rows, { fields = [0], lambda = 0.55, lambdas, name = 'Sloptical Design' } = {}) {
     const waves = lambdas?.length > 1 ? lambdas : [lambda]; // the primary first
     const S = build(rows);
@@ -84,15 +113,7 @@
           ...(s.para ? [`PARM 1 ${E(s.f)}`, 'PARM 2 1'] : [`CONI ${E(s.k)}`]), // (an ideal lens: focal length, OPD by integration)
           ...grooves(s, g),
           ...asphOut(s, g),
-          ...(s.mirror
-            ? ['GLAS MIRROR 0 0 1.5 40 0 0 0 0 0 0']
-            : s.nOut !== 1
-              ? [
-                  s.abbe // a model glass: its n (taken as n_d) and Abbe number
-                    ? `GLAS ___BLANK 1 0 ${E(s.nOut)} ${E(s.abbe)} 0 0 0 0 0 0`
-                    : `GLAS ___BLANK 1 0 ${E(s.nOut)} 1.0E+6 0 0 0 0 0 0`,
-                ]
-              : []),
+          ...(s.mirror ? ['GLAS MIRROR 0 0 1.5 40 0 0 0 0 0 0'] : glasLine(nOf(s), s, lambda)), // (a crystal: its nₑ, isotropic: see nOf)
         ],
       })),
     ];
@@ -181,18 +202,10 @@
    *  plane where the light came in. Each: { key (the row's id, or its index; '<' marks the way back), V and frame X, Y, Z
    *  (Z the surface's axis, signed so that, as OpticStudio expects, the light travels +Z before an even number of mirrors
    *  and −Z after an odd one), lines (TYPE, COMM, CURV, CONI or PARM, GLAS) }. */
-  function zmxPath(rows) {
+  function zmxPath(rows, lam) {
     const S = build(rows);
     const E = v => (+v).toExponential(15);
     const key = i => (rows[i]?.id !== undefined ? String(rows[i].id) : 'r' + i);
-    const glass = (n, abbe) =>
-      n === 1
-        ? []
-        : [
-            abbe // a model glass: its n (taken as n_d) and Abbe number
-              ? `GLAS ___BLANK 1 0 ${E(n)} ${E(abbe)} 0 0 0 0 0 0`
-              : `GLAS ___BLANK 1 0 ${E(n)} 1.0E+6 0 0 0 0 0 0`,
-          ];
     const els = [
       { key: 'stop', V: [0, 0, 0], ez: [0, 0, 1], ey: [0, 1, 0], u: [0, 0, 1], plain: ['STOP', 'CURV 0'] },
     ];
@@ -202,8 +215,8 @@
         key: key(i + 1),
         s,
         u: s.uIn,
-        n: s.mirror ? 1 : s.nOut,
-        abbe: rows[i + 1].abbe,
+        n: s.mirror ? 1 : nOf(s),
+        m: rows[i + 1], // (the medium after it: its dispersion)
         name: s.name || 'S' + (i + 1),
       }),
     );
@@ -216,8 +229,8 @@
           key: key(i + 1) + '<',
           s,
           u,
-          n: s.mirror ? 1 : s.nIn,
-          abbe: s.mirror ? 0 : i ? rows[i].abbe || 0 : 0,
+          n: s.mirror ? 1 : nOf(s, true),
+          m: !s.mirror && i ? rows[i] : null, // (the medium before it)
           name: (s.name || 'S' + (i + 1)) + ' (back)',
         });
         u = back[k].u;
@@ -262,7 +275,7 @@
         ...(s.para ? [`PARM 1 ${E(s.f)}`, 'PARM 2 1'] : [`CONI ${E(s.k)}`]),
         ...grooves(s, g),
         ...asphOut(s, g),
-        ...(s.mirror ? ['GLAS MIRROR 0 0 1.5 40 0 0 0 0 0 0'] : glass(e.n, e.abbe)),
+        ...(s.mirror ? ['GLAS MIRROR 0 0 1.5 40 0 0 0 0 0 0'] : glasLine(e.n, e.m, lam)),
       ];
       return out;
     });
@@ -284,7 +297,7 @@
     const waves = lambdas?.length > 1 ? lambdas : [lambda];
     const E = v => (+v).toExponential(15);
     const warnings = [];
-    const paths = designs.map(d => zmxPath(d.rows));
+    const paths = designs.map(d => zmxPath(d.rows, lambda));
     // one order for every configuration's surfaces: each configuration's own order is kept (a surface met out of the order
     // so far gets an entry of its own)
     const L = [];
@@ -449,12 +462,13 @@
   const GLASS = {
     'N-BK7': 1.5168,
     BK7: 1.5168,
+    UBK7: 1.5168, // (BK7 of high UV transmission: the same indices)
     F_SILICA: 1.45846,
     SILICA: 1.45846,
     'N-SF11': 1.78472,
     SF11: 1.78472,
     CAF2: 1.43385,
-    'N-F2': 1.62004,
+    'N-F2': 1.62005,
     F2: 1.62004,
     'N-SF6': 1.80518,
     SF6: 1.80518,
@@ -470,7 +484,7 @@
     'N-SF10': 1.72828,
     SF10: 1.72825,
     SAPPHIRE: 1.7682,
-    MGF2: 1.3777,
+    MGF2: 1.37774, // (Dodge's nₒ: see CRYSTAL)
     'S-BAL35': 1.58913,
     'S-BAL35R': 1.58913,
   };
@@ -478,12 +492,13 @@
   const GLASS_ABBE = {
     'N-BK7': 64.17,
     BK7: 64.17,
+    UBK7: 64.17,
     F_SILICA: 67.82,
     SILICA: 67.82,
     'N-SF11': 25.68,
     SF11: 25.76,
     CAF2: 94.99,
-    'N-F2': 36.37,
+    'N-F2': 36.43,
     F2: 36.37,
     'N-SF6': 25.36,
     SF6: 25.43,
@@ -499,24 +514,89 @@
     'N-SF10': 28.53,
     SF10: 28.41,
     SAPPHIRE: 72.24,
-    MGF2: 106.18,
+    MGF2: 106.22,
     'S-BAL35': 61.14,
     'S-BAL35R': 60.96,
   };
 
-  /** Birefringent crystals: Sellmeier terms [B, λ₀ (µm)] of the ordinary (o) and extraordinary (e) index,
-   *  n² = 1 + Σ B λ² / (λ² − λ₀²). MgF2: Dodge (1984), 0.2–7 µm. */
+  /** Sellmeier terms [B1, C1, B2, C2, B3, C3] of catalogue glasses (n² = 1 + Σ B λ² / (λ² − C), λ in µm, C in µm²: see
+   *  sellN), as their makers give them: Schott's datasheets; fused silica, CaF2 and sapphire (ordinary) Malitson's fits. An
+   *  imported row takes them as its dispersion (row.sell) and its index at the file's primary wavelength from them. */
+  const SELL = {
+    'N-BK7': [1.03961212, 0.00600069867, 0.231792344, 0.0200179144, 1.01046945, 103.560653],
+    F_SILICA: [0.6961663, 0.0684043 ** 2, 0.4079426, 0.1162414 ** 2, 0.8974794, 9.896161 ** 2],
+    'N-SF11': [1.73759695, 0.013188707, 0.313747346, 0.0623068142, 1.89878101, 155.23629],
+    SF11: [1.73848403, 0.0136068604, 0.311168974, 0.0615960463, 1.17490871, 121.922711],
+    CAF2: [0.5675888, 0.050263605 ** 2, 0.4710914, 0.1003909 ** 2, 3.8484723, 34.64904 ** 2],
+    'N-F2': [1.39757037, 0.00995906143, 0.159201403, 0.0546931752, 1.2686543, 119.248346],
+    F2: [1.34533359, 0.00997743871, 0.209073176, 0.0470450767, 0.937357162, 111.886764],
+    'N-SF6': [1.77931763, 0.0133714182, 0.338149866, 0.0617533621, 2.08734474, 174.01759],
+    SF6: [1.72448482, 0.0134871947, 0.390104889, 0.0569318095, 1.04572858, 118.557185],
+    'N-BAF10': [1.5851495, 0.00926681282, 0.143559385, 0.0424489805, 1.08521269, 105.613573],
+    SF5: [1.46141885, 0.0111826126, 0.247713019, 0.0508594669, 0.949995832, 112.041888],
+    'N-LAK22': [1.14229781, 0.00585778594, 0.535138441, 0.0198546147, 1.04088385, 100.834017],
+    'N-SF5': [1.52481889, 0.011254756, 0.187085527, 0.0588995392, 1.42729015, 129.141675],
+    'N-SK16': [1.34317774, 0.00704687339, 0.241144399, 0.0229005, 0.994317969, 92.7508526],
+    'N-SF2': [1.47343127, 0.0109019098, 0.163681849, 0.0585683687, 1.36920899, 127.404933],
+    'N-K5': [1.08511833, 0.00661099503, 0.199562005, 0.024110866, 0.930511663, 111.982777],
+    'N-LASF9': [2.00029547, 0.0121426017, 0.298926886, 0.0538736236, 1.80691843, 156.530829],
+    'N-SF10': [1.62153902, 0.0122241457, 0.256287842, 0.0595736775, 1.64447552, 147.468793],
+    SF10: [1.61625977, 0.0127534559, 0.259229334, 0.0581983954, 1.07762317, 116.60768],
+    SAPPHIRE: [1.4313493, 0.0726631 ** 2, 0.65054713, 0.1193242 ** 2, 5.3414021, 18.028251 ** 2],
+  };
+  Object.assign(SELL, {
+    BK7: SELL['N-BK7'],
+    UBK7: SELL['N-BK7'],
+    SILICA: SELL.F_SILICA,
+    BAFN10: SELL['N-BAF10'],
+  }); // (the same glass, or so near it Schott gave it the same terms)
+
+  /** Birefringent crystals: Sellmeier terms (as sellN takes them) of the ordinary (o) and extraordinary (e) index. MgF2:
+   *  Dodge (1984), 0.2–7 µm, given as [B, λ₀ (µm)]. */
+  const byLam = c => c.map((v, i) => (i % 2 ? v * v : v));
   const CRYSTAL = {
     MGF2: {
-      o: [0.48755108, 0.04338408, 0.39875031, 0.09461442, 2.3120353, 23.793604],
-      e: [0.41344023, 0.03684262, 0.50497499, 0.09076162, 2.4904862, 23.771995],
+      o: byLam([0.48755108, 0.04338408, 0.39875031, 0.09461442, 2.3120353, 23.793604]),
+      e: byLam([0.41344023, 0.03684262, 0.50497499, 0.09076162, 2.4904862, 23.771995]),
     },
   };
-  /** A crystal's index at l0 (µm), and the Abbe number that gives this tool's dispersion law its index at l1 too. */
-  function crystal(c, l0, l1) {
-    const n = l => Math.sqrt(1 + [0, 2, 4].reduce((s, i) => s + (c[i] * l * l) / (l * l - c[i + 1] ** 2), 0));
+  SELL.MGF2 = CRYSTAL.MGF2.o; // (as an isotropic glass: its ordinary index)
+  /** A crystal's index at l0 (µm), the Abbe number that gives the two-term law (nAt) its index at l1 too (for what reads only
+   *  that), and its terms. */
+  function crystal(sell, l0, l1) {
+    const n = l => sellN(sell, l);
     const K = 0.4861327 ** -2 - 0.6562725 ** -2; // (the F and C lines: see nAt in analysis.js)
-    return [n(l0), ((n(l0) - 1) * (l1 ** -2 - l0 ** -2)) / (K * (n(l1) - n(l0)))];
+    return [n(l0), ((n(l0) - 1) * (l1 ** -2 - l0 ** -2)) / (K * (n(l1) - n(l0))), sell];
+  }
+
+  /** A glass catalogue in OpticStudio's .agf text: its glasses by upper-case name, { nd, vd, formula, range (µm) }, and
+   *  sell, Sellmeier terms as sellN takes them, for the formulas of that form (2: Sellmeier 1; 6: Sellmeier 3; 9: Sellmeier
+   *  4, n² = A + Bλ²/(λ² − C) + Dλ²/(λ² − E); 11: Sellmeier 5); a glass of another formula is read by its n_d and V_d. A
+   *  birefringent crystal is two glasses, the extraordinary index NAME-E beside the ordinary NAME. For fromZemax's
+   *  `glasses`. */
+  function parseAGF(txt) {
+    const out = {};
+    let g = null;
+    for (const raw of txt.split(/\r?\n/)) {
+      const [k, ...a] = raw.trim().split(/\s+/);
+      if (k === 'NM' && a[0]) g = out[a[0].toUpperCase()] = { formula: +a[1], nd: +a[3], vd: +a[4] };
+      else if (k === 'CD' && g) {
+        const c = a.map(Number);
+        const f = g.formula;
+        const sell =
+          f === 2
+            ? c.slice(0, 6)
+            : f === 6
+              ? c.slice(0, 8)
+              : f === 11
+                ? c.slice(0, 10)
+                : f === 9
+                  ? [c[0] - 1, 0, ...c.slice(1, 5)]
+                  : null;
+        if (sell?.every(isFinite)) g.sell = sell;
+      } else if (k === 'LD' && g) g.range = [+a[0], +a[1]];
+    }
+    return out;
   }
 
   /** A surface placed absolutely (s: vertex V, axis ez, in 3D also ex, ey; curvature c along ez, conic k, mirror, n after,
@@ -538,6 +618,7 @@
       t: 0,
       n: s.mirror ? 1 : s.n,
       ...(s.abbe && !s.mirror ? { abbe: s.abbe } : {}),
+      ...(s.sell && !s.mirror && { sell: s.sell, ...(s.glass && { glass: s.glass }) }),
       ap: 0,
     };
     const q = add(h.p, s.V, -1);
@@ -704,7 +785,7 @@
    *  ones it doesn't ignore, and the values that differ between them its own. The saved configuration is the active one.
    *  The plane ('auto') is one they all lie in, else 3D. Returns fromZemax's result for the saved configuration, its rows
    *  with ids, plus configs. */
-  function fromZemaxConfigs(txt, { plane, keepDummies, n }) {
+  function fromZemaxConfigs(txt, { plane, keepDummies, n, glasses }) {
     const head = {};
     for (const raw of txt.split(/\r?\n/)) {
       if (!raw.trim() || /^\s/.test(raw)) continue;
@@ -719,7 +800,7 @@
       const out = [];
       for (let k = 1; k <= n; k++)
         try {
-          out.push({ k, im: fromZemax(txt, { plane: p, keepDummies, config: k, axisZ }) });
+          out.push({ k, im: fromZemax(txt, { plane: p, keepDummies, config: k, axisZ, glasses }) });
         } catch (err) {
           out.push({ k, err });
         }
@@ -760,6 +841,39 @@
     if (skipped.length)
       warnings.add(
         `not imported per configuration (each has the saved one's): ${skipped.join(', ')} in the multi-configuration editor`,
+      );
+    // solves and pickups: OpticStudio works them out again in each configuration. A coordinate break's chief-ray solve
+    // (PPAR p -1 …) is done so here too (see fromZemax; where it can't be, that configuration says so); a pickup (PPAR p
+    // from scale offset column, PZUP from scale offset) keeps the saved value, which matters where the configurations
+    // change what it picks up.
+    const varied = new Set(); // 'surface thickness' / 'surface parameter' that the configurations change
+    for (const [op, ls] of mceOps(head, n))
+      if (op === 'THIC' || op === 'PRAM') {
+        const by = {};
+        for (const a of ls) (by[op === 'THIC' ? a[0] + ' t' : a[0] + ' ' + a[4]] ??= new Set()).add(+a[2]);
+        for (const [k, v] of Object.entries(by)) if (v.size > 1) varied.add(k);
+      }
+    const solves = [];
+    const picks = [];
+    for (const b of txt.split(/\r?\n(?=SURF )/)) {
+      const si = /^SURF (\d+)/.exec(b)?.[1];
+      if (!si) continue;
+      for (const m of b.matchAll(/^\s+(PPAR|PZUP) (.*)$/gm)) {
+        const a = m[2].trim().split(/\s+/);
+        if (m[1] === 'PPAR' && a[1] === '-1') solves.push(si);
+        else if (m[1] === 'PPAR' && varied.has(`${a[1]} ${+a[4] || a[0]}`))
+          picks.push(`${si} (parameter ${a[0]} from ${a[1]})`);
+        else if (m[1] === 'PZUP' && varied.has(`${a[0]} t`)) picks.push(`${si} (thickness from ${a[0]})`);
+      }
+    }
+    const uniq = a => [...new Set(a)].join(', ');
+    if (solves.length)
+      warnings.add(
+        `chief-ray solves on surfaces ${uniq(solves)}: worked out again in each configuration, following its own light, as OpticStudio does`,
+      );
+    if (picks.length)
+      warnings.add(
+        `pickups on surfaces ${uniq(picks)} keep the saved configuration's values, though the configurations change what they pick up`,
       );
     // the pool: every configuration's rows by the file's surface, in its order (the pupil first)
     const id = r => (r._zi === undefined ? 'p' : 'z' + r._zi);
@@ -806,6 +920,7 @@
       rows,
       configs: sys.configs,
       warnings: [...main.warnings, ...warnings],
+      missing: [...new Set(ok.flatMap(x => x.im.missing))].sort(),
     };
   }
 
@@ -816,9 +931,8 @@
    *  each without the surfaces it ignores (IGNM, IGNR in the multi-configuration editor) and with its own fields and
    *  wavelengths where they differ (XFIE, YFIE, WAVE; kept on its pupil row as fields, lam, lams). Also read: diffraction
    *  gratings (rows with lines, order, groove; the primary wavelength then on the pupil row as lam), birefringent
-   *  surfaces (as plain refracting ones, with the crystal's ordinary or extraordinary index by their mode: right while
-   *  the crystal axis lies across the beam, as in a Wollaston prism; no walk-off), and non-sequential components (left
-   *  out), and rectangular apertures (SQAP: rows with ap and apX, about where the axis ray lands). Ignored, with a warning where they
+   *  surfaces (a known crystal traced as its ordinary ray, or its extraordinary one with the crystal axis: rows with no,
+   *  abbeO, cax), non-sequential components (left out), and rectangular apertures (SQAP: rows with ap and apX, about where the axis ray lands). Ignored, with a warning where they
    *  occur: solves, aspheric and other higher-order terms, apertures, and (in a plane) anything out of it. plane: the
    *  file's global plane drawn as this tool's y–z plane: 'yz' (the default, as OpticStudio's Cross-Section layout; out of
    *  it: decenters in x, tilts about y), 'xz' (global x drawn as y; for systems folded in x–z), '3d', or 'auto' (the first
@@ -832,19 +946,33 @@
    *  distance, off-axis height and tilt are read off where the axis ray meets it, so the rows rebuild the same vertices and
    *  axes. Dummy planes (no power, no change of index) that are unnamed or hidden in OpticStudio, there for breaks, solves
    *  and merit functions, are dropped unless keepDummies. Returns { name, plane, fields, lambda, lambdas, rays, grid, rows,
-   *  warnings }. */
-  function fromZemax(txt, { plane = 'yz', keepDummies = false, config, configs = true, axisZ = false } = {}) {
+   *  warnings }; with `vertices`, also vertices: each file surface's vertex in this tool's frame, by surface number (where
+   *  OpticStudio measures its semi-diameters from: a flat's row has none of its own). */
+  function fromZemax(
+    txt,
+    {
+      plane = 'yz',
+      keepDummies = false,
+      config,
+      configs = true,
+      axisZ = false,
+      vertices = false,
+      glasses = {},
+      cbSet = {}, // (internal: chief-ray solves worked out for this configuration, { surface: { parameter: value } })
+      pass = 0, // (internal: imports so far while working them out)
+    } = {},
+  ) {
     if (configs && config === undefined) {
       const n = +/^MNUM\s+(\d+)/m.exec(txt)?.[1] || 1;
-      if (n > 1) return fromZemaxConfigs(txt, { plane, keepDummies, n });
+      if (n > 1) return fromZemaxConfigs(txt, { plane, keepDummies, n, glasses });
     }
     if (plane === 'auto') {
       // the first plane the system lies in (its own y–z, else x–z), else 3D
       for (const p of ['yz', 'xz']) {
-        const im = fromZemax(txt, { plane: p, keepDummies, config, configs });
+        const im = fromZemax(txt, { plane: p, keepDummies, config, configs, vertices, glasses });
         if (!im.warnings.some(w => /out of the/.test(w))) return im;
       }
-      return fromZemax(txt, { plane: '3d', keepDummies, config, configs });
+      return fromZemax(txt, { plane: '3d', keepDummies, config, configs, vertices, glasses });
     }
     if (!['yz', 'xz', '3d'].includes(plane)) throw Error(`plane ${plane}: choose yz or xz (or 3d)`);
     const D3 = plane === '3d'; // 3D: keep x (tilts about y and z, decenters in x)
@@ -852,6 +980,8 @@
     const outP = 1 - inP; // the global axis drawn as this tool's y, and the one dropped
     const warnings = new Set();
     const warn = m => warnings.add(m);
+    const missing = new Set(); // glasses known neither to this tool nor to the catalogues given (glasses), by name
+    const cat = name => glasses[name];
     const head = {};
     const Z = [];
     let cur = null;
@@ -868,6 +998,21 @@
       else (head[key] ??= []).push(a);
     }
     if (Z.length < 2) throw Error('no surfaces found: not a sequential .zmx file');
+    // Older files (ZEMAX before the 12-field, 24-wavelength lists) give wavelengths as WAVL (weights WWGT) and fields as
+    // XFLD / YFLD lists, and FTYP the field type alone: read as the newer keywords. (Newer files write both: the newer win.)
+    if (!head.WAVM && head.WAVL)
+      head.WAVM = head.WAVL[0].map((v, k) => [String(k + 1), v, head.WWGT?.[0]?.[k] ?? '1']);
+    if (!head.YFLN && head.YFLD) {
+      head.YFLN = head.YFLD;
+      head.XFLN ??= head.XFLD ?? [head.YFLD[0].map(() => '0')];
+    }
+    if (head.FTYP && head.FTYP[0].length < 4)
+      head.FTYP[0] = [
+        head.FTYP[0][0] ?? '0',
+        '0',
+        String(head.YFLN?.[0]?.length ?? 1),
+        String(head.WAVM?.length ?? 1),
+      ];
     const f =
       { MM: 1, CM: 10, IN: 25.4, METER: 1000, M: 1000 }[head.UNIT?.[0][0] ?? 'MM'] ??
       (warn(`unknown units ${head.UNIT[0][0]}; read as mm`), 1);
@@ -881,6 +1026,11 @@
     const conf = config ?? saved;
     if (conf < 1 || conf > nConf) throw Error(`no configuration ${conf}: the file has ${nConf}`);
     if (conf !== saved) mceApply(head, Z, conf);
+    for (const [i, vals] of Object.entries(cbSet)) {
+      const z = Z.find(q => q.i === +i);
+      for (const [k, v] of Object.entries(vals))
+        z.PARM = [...(z.PARM ?? []).filter(q => +q[0] !== +k), [k, String(v)]];
+    }
     const ignored = new Set(Z.filter(z => z.HIDE?.[0]?.[5] === '1').map(z => z.i));
     for (const op of ['IGNM', 'IGNR'])
       for (const a of head[op] ?? [])
@@ -950,9 +1100,17 @@
     ];
     let n = 1;
     let abbe = 0;
+    let sell = null; // (its Sellmeier terms, and the catalogue glass they are: see SELL)
+    let glass = null;
+    let xtal = null; // the crystal the light is in, from a BIRE__IN to its BIRE_OUT: { e (the extraordinary ray), ax, o }
     let out = false;
     const obj = get(Z[0], 'DISZ') * f;
     const A = [];
+    // Coordinate breaks with chief-ray solves (PPAR p -1 1 0 on a decenter or tilt): the saved configuration's values are
+    // OpticStudio's own; any other configuration's are worked out again from its own chief ray (below), as OpticStudio
+    // does. Each: its surface, where it falls among A, its frame before it, its order, tilt z, solved parameters, values,
+    // and whether its solve is of that form (others, PPAR p -1 1 3 say, name something not known here: kept).
+    const cbs = [];
     if (isFinite(obj)) O = [0, 0, obj];
     for (const z of Z.slice(1)) {
       if (ignored.has(z.i)) continue;
@@ -960,56 +1118,115 @@
       const t = get(z, 'DISZ') * f;
       const P = k => num(z.PARM?.find(p => +p[0] === k)?.[1]);
       const nm = (z.COMM?.[0] ?? []).join(' ');
-      if (type === 'COORDBRK') {
+      /** A coordinate break: decenter x, y, then tilt about x, y, z (order 0), or the reverse (order ≠ 0). */
+      const brk = (dx, dy, tx, ty, tz, order) => {
         const dec = () => {
-          O = add(O, col(M, [P(1) * f, P(2) * f, 0]));
+          O = add(O, col(M, [dx * f, dy * f, 0]));
         };
-        if (P(6)) {
-          M = mul(mul(mul(M, Rz(P(5) * rd)), Ry(P(4) * rd)), Rx(P(3) * rd));
+        if (order) {
+          M = mul(mul(mul(M, Rz(tz * rd)), Ry(ty * rd)), Rx(tx * rd));
           dec();
         } else {
           dec();
-          M = mul(mul(mul(M, Rx(P(3) * rd)), Ry(P(4) * rd)), Rz(P(5) * rd));
+          M = mul(mul(mul(M, Rx(tx * rd)), Ry(ty * rd)), Rz(tz * rd));
         }
-        if (
-          !D3 &&
-          ((plane === 'yz' ? P(1) || P(4) : P(2) || P(3)) || (P(5) && Math.abs(Math.sin(P(5) * rd)) > 1e-12))
-        )
+        if (!D3 && ((plane === 'yz' ? dx || ty : dy || tx) || (tz && Math.abs(Math.sin(tz * rd)) > 1e-12)))
           out = true;
-      } else {
+      };
+      /** A surface's own tilt/decenter (its Tilt/Decenter tab), read as `SCBD side order status dx dy tx ty tz`: side 1
+       *  before the surface, 2 after it (before its thickness). A status other than explicit (a pickup, a reverse) isn't
+       *  read: its values are taken as written. (Other SCBD records, as on breaks, are left alone.) */
+      const tdc = side => {
+        const b = z.SCBD?.find(a => +a[0] === side && a.length >= 8);
+        if (!b) return;
+        if (+b[2])
+          warn(`surface ${z.i}: tilt/decenter ${side === 1 ? 'before' : 'after'} it read as explicit values`);
+        brk(...b.slice(3, 8).map(num), +b[1]);
+      };
+      const sv =
+        type === 'COORDBRK' && conf !== saved
+          ? [1, 2, 3, 4].filter(k => z.PPAR?.some(a => +a[0] === k && a[1] === '-1'))
+          : [];
+      if (sv.length)
+        cbs.push({
+          i: z.i,
+          j: A.length,
+          O: [...O],
+          M: M.map(r => [...r]),
+          order: P(6),
+          tz: P(5),
+          sv,
+          v: [1, 2, 3, 4].map(P),
+          known: z.PPAR.every(a => a[1] !== '-1' || (+a[2] === 1 && !+a[3])),
+        });
+      if (type === 'COORDBRK') brk(P(1), P(2), P(3), P(4), P(5), P(6));
+      else {
+        tdc(1);
         const g = z.GLAS?.[0];
         const mirror = g?.[0] === 'MIRROR';
         const ez = [M[0][2], M[1][2], M[2][2]];
         const bire = type === 'BIRE__IN'; // (parameter 1, its mode: odd for the extraordinary ray)
-        const xt = !mirror && CRYSTAL[g?.[0]?.toUpperCase().replace(/[-_].*$/, '')];
-        if (bire && !xt)
+        // a crystal: from a catalogue given (NAME, NAME-E), else this tool's by its name, else (MGF2_LI: another fit) by
+        // what it starts with, said so
+        const gn = g?.[0]?.toUpperCase();
+        const own = gn && (CRYSTAL[gn] ?? CRYSTAL[gn.replace(/[-_].*$/, '')]);
+        const xt =
+          !mirror &&
+          gn &&
+          (cat(gn)?.sell && cat(gn + '-E')?.sell ? { o: cat(gn).sell, e: cat(gn + '-E').sell } : own);
+        if (xt === own && own && !CRYSTAL[gn] && (bire || !GLASS[gn])) {
+          missing.add(gn);
+          warn(
+            `${g[0]}: not in this tool; traced as ${gn.replace(/[-_].*$/, '')} (its own fit of that crystal)`,
+          );
+        }
+        if (bire && !xt) {
+          if (gn) missing.add(gn);
           warn(
             `${g?.[0] ?? 'no glass'}: no crystal data; its ordinary and extraordinary rays are traced alike`,
           );
-        if (xt && (bire || !GLASS[g[0].toUpperCase()]))
-          [n, abbe] = crystal(xt[bire && P(1) % 2 ? 'e' : 'o'], lambda, lamFar);
-        else if (!mirror) {
+        }
+        // the crystal after this surface: entered at a BIRE__IN (its axis there, parameters 2 to 4, fixed in the crystal
+        // from then on), left at its BIRE_OUT; a surface between (a cemented face, a tilted exit) keeps it
+        if (bire)
+          xtal = xt
+            ? { e: P(1) % 2 === 1, ax: col(M, [P(2), P(3), P(4)]), o: crystal(xt.o, lambda, lamFar) } // (o: nₒ, Abbe, terms)
+            : null;
+        else if (type === 'BIRE_OUT' || mirror || !xt) xtal = mirror ? xtal : null;
+        if (xt && (bire || xtal || !GLASS[g[0].toUpperCase()])) {
+          [n, abbe, sell] = crystal(xt[xtal?.e ? 'e' : 'o'], lambda, lamFar);
+          glass = null;
+        } else if (!mirror) {
           // a catalogue glass by its name (the n_d, V_d written beside it are often placeholders); a model glass
           // (___BLANK) by those values; another name by them when they look real, else n = 1.5
           const name = g?.[0]?.toUpperCase();
           const nd = +g?.[3];
           const vd = +g?.[4];
           const real = nd > 1 && nd < 5;
+          const cg = name !== '___BLANK' && cat(name); // (a catalogue given: before this tool's own)
+          if (g && name !== '___BLANK' && !cg && !GLASS[name]) missing.add(name);
           n = !g
             ? 1
             : name === '___BLANK'
               ? real
                 ? nd
                 : 1
-              : (GLASS[name] ??
+              : (cg?.nd ??
+                GLASS[name] ??
                 (real
                   ? (warn(`glass ${g[0]}: n_d ${nd} as the file gives it`), nd)
                   : (warn(`unknown glass ${g[0]}: n = 1.5`), 1.5)));
           abbe =
             n === 1
               ? 0
-              : (GLASS_ABBE[name] ??
+              : (cg?.vd ??
+                GLASS_ABBE[name] ??
                 (real && vd > 0 && vd < 1e5 && (name === '___BLANK' || !GLASS[name]) ? vd : 0));
+          // a row's n is its index at the file's primary wavelength: by the glass's own terms where they are known (a file
+          // without wavelengths keeps n_d)
+          sell = (n !== 1 && name !== '___BLANK' && (cg ? cg.sell : SELL[name])) || null;
+          glass = sell && name;
+          if (wl?.length) n = sell ? sellN(sell, lambda) : nAt(n, abbe, lambda, 0.5875618);
         }
         const para = type === 'PARAXIAL';
         const nsc = type === 'NONSEQCO';
@@ -1056,12 +1273,17 @@
         const gr = type === 'DGRATING' && P(1) && { lines: P(1) * 1e3, order: P(2), y: drawn(ax(1)) }; // (lines/µm; ruled along its x)
         if ((gr || tor) && !D3 && Math.abs(ax(0)[outP]) < 1 - 1e-9) out = true; // (its x must leave the plane)
         const sq = z.SQAP?.[0]; // a rectangular aperture: its half-widths in x and y
+        // its centre: the vertex, moved by the aperture's own decenter (OBDC x y)
+        const dc = add(O, col(M, [num(z.OBDC?.[0]?.[0]) * f, num(z.OBDC?.[0]?.[1]) * f, 0]));
         A.push({
           ...(nsc && { nsc }),
-          ...(+sq?.[0] > 0 && +sq[1] > 0 && { rect: [+sq[0] * f, +sq[1] * f] }),
+          ...(+sq?.[0] > 0 &&
+            +sq[1] > 0 && { rect: [+sq[0] * f, +sq[1] * f], C: D3 ? dc : [0, dc[inP], dc[2]] }),
           ...(gr && { gr }),
           ...(tor && { tor, cx: P(1) ? 1 / (P(1) * f) : 0 }),
-          ...(bire && { cax: drawn(col(M, [P(2), P(3), P(4)])) }), // (the crystal axis: parameters 2 to 4, its direction cosines)
+          // in a crystal as its extraordinary ray: the ordinary index (and Abbe number) and the crystal axis (sign free)
+          ...(xtal?.e &&
+            !mirror && { xo: xtal.o, cax: D3 ? xtal.ax : [xtal.ax[outP], xtal.ax[inP], xtal.ax[2]] }),
           zi: z.i,
           name: nm,
           V: D3 ? [...O] : [0, O[inP], O[2]],
@@ -1073,10 +1295,12 @@
           mirror,
           n,
           abbe,
+          ...(sell && !mirror && { sell, ...(glass && { glass }) }),
           stop: !!z.STOP,
           ...(para && { para, f: P(1) * f }), // an ideal lens: its focal length
           hidden: z.HIDE?.[0]?.[0] === '1', // (hidden in OpticStudio's layouts)
         });
+        tdc(2);
       }
       O = add(O, col(M, [0, 0, t]));
     }
@@ -1087,11 +1311,13 @@
           : 'geometry out of the x–z plane (decenters in y, tilts about x or z) projected onto it (import in 3D to keep it)',
       );
     // Trace in global coordinates, aiming at the stop centre. Object space: collimated along the object z axis, or from the object point.
-    const surf = (a, T = x => x, D = x => x) => {
+    const surf = (a, T = x => x, D = x => x, Dx = D) => {
       const ez = D(a.ez);
       return {
         ...a,
+        xOut: a.xo ? { ax: unit(Dx(a.cax)), no: a.xo[0], ne: a.n } : null, // (the crystal after it, for hit: the axis whole)
         V: T(a.V),
+        ...(a.C && { C: T(a.C) }), // (a rectangular aperture's centre)
         ez,
         ...(a.ex ? { ex: D(a.ex), ey: D(a.ey) } : { ey: [0, ez[2], -ez[1]] }),
         ...(a.gr && {
@@ -1106,6 +1332,10 @@
       };
     };
     const G = A.map(a => surf(a));
+    G.forEach((s, j) => {
+      s.xIn = G[j - 1]?.xOut ?? null;
+      if (s.mirror) s.xOut = s.xIn; // (a mirror keeps the medium)
+    });
     const si = Math.max(
       0,
       G.findIndex(a => a.stop),
@@ -1119,6 +1349,22 @@
     const FX = (head.XFLN?.[0] ?? []).slice(0, nf).map(v => num(v));
     const FY = (head.YFLN?.[0] ?? ['0']).slice(0, nf).map(v => num(v));
     const F2 = FY.map((y, k) => [FX[k] ?? 0, y]); // (x, y) angles
+    if (
+      ['VDXN', 'VDYN', 'VCXN', 'VCYN', 'ZVDX', 'ZVDY', 'ZVCX', 'ZVCY'].some(k =>
+        head[k]?.[0].slice(0, nf).some(v => +v),
+      )
+    )
+      warn('vignetting factors ignored: every field fills the whole pupil');
+    // ray aiming (RAIM: its second value, 1 paraxial, 2 real): here every field fills the paraxial entrance pupil
+    const aiming = num(head.RAIM?.[0]?.[1]);
+    if (aiming)
+      warn(
+        `${aiming === 1 ? 'paraxial' : 'real'} ray aiming not done: every field's beam fills the paraxial entrance pupil, unaimed (off-axis beams can differ from OpticStudio's)`,
+      );
+    // the environment (ENVD temperature °C, pressure atm): indices here are the catalogues' own, at 20 °C in air at 1 atm
+    const [tC, atm] = [num(head.ENVD?.[0]?.[0], 20), num(head.ENVD?.[0]?.[1], 1)];
+    if (tC !== 20 || atm !== 1)
+      warn(`the system's environment (${tC} °C, ${atm} atm) not applied: indices at 20 °C, 1 atm`);
     const inPlane = ([x, y]) => (D3 ? [x, y] : [plane === 'xz' ? x : y]); // (the components drawn)
     const fdir = ([x, y]) =>
       D3
@@ -1170,9 +1416,98 @@
     const xε = aim(fin ? 1e-3 * Math.max(1, Math.abs(obj) * 1e-3) : ε);
     if (!ok(x0)) throw Error('could not aim the axis ray through the stop');
     const r0 = ray(x0, 0);
+    // chief-ray solves: the break's new z along the chief ray (field 1's at the primary wavelength, aimed through the
+    // stop centre: the axis ray when field 1 is on the axis or there is none on it), against it after an odd number of
+    // mirrors, and its new origin on it (order 0: where the ray crosses the break's own z = 0; order 1: the plane square
+    // to the new z). The first break whose values move is set and the configuration imported again, until none moves.
+    // Kept as the file has them where that can't be done here: a projection of a system out of its plane, field 1 off the
+    // axis with a finite object, a solve of another form.
+    if (cbs.length) {
+      const chief = (() => {
+        if (offAxis || !F2.length || inPlane(F2[0]).every(v => !v)) return r0;
+        if (fin || fty !== 0) return null;
+        const d = fdir(F2[0]);
+        const st = q => ({ p: [D3 ? q[0] : 0, q[1], 0], u: d, n: 1 });
+        const res = q => [D3 ? atStop(st(q), 0) : 0, atStop(st(q), 1)];
+        let q = [r0.p[0], r0.p[1]];
+        for (let it = 0; it < 40; it++) {
+          const e0 = res(q);
+          if (!e0.every(isFinite)) return null;
+          if (Math.hypot(...e0) < 1e-12 * (1 + Math.hypot(...q))) return st(q);
+          const e = 1e-6 * (1 + Math.hypot(...q));
+          const J = [0, 1].map(k =>
+            res(q.map((v, i) => v + (i === k ? e : 0))).map((v, i) => (v - e0[i]) / e),
+          );
+          const det = D3 ? J[0][0] * J[1][1] - J[1][0] * J[0][1] : J[1][1];
+          if (!det) return null;
+          q = D3
+            ? [
+                q[0] - (e0[0] * J[1][1] - e0[1] * J[1][0]) / det,
+                q[1] - (J[0][0] * e0[1] - J[0][1] * e0[0]) / det,
+              ]
+            : [q[0], q[1] - e0[1] / det];
+        }
+        return null;
+      })();
+      const at = [chief];
+      for (const g of G) at.push(at.at(-1) && hit(g, at.at(-1)));
+      const g3 = v => (D3 ? v : Object.assign([0, 0, v[2]], { [inP]: v[1], [outP]: v[0] })); // (2D: back to the file's axes)
+      const kept = [];
+      for (const c of cbs) {
+        const r = at[c.j];
+        if (out || !c.known || !r) {
+          kept.push(c.i);
+          continue;
+        }
+        const L = v => [0, 1, 2].map(k => c.M[0][k] * v[0] + c.M[1][k] * v[1] + c.M[2][k] * v[2]);
+        const q = L(add(g3(r.p), c.O, -1));
+        const u = L(g3(r.u));
+        if (Math.abs(u[2]) < 1e-9) continue;
+        const w = col(
+          Rz(-c.tz * rd),
+          u.map(x => x * Math.sign(u[2])),
+        );
+        const v = [...c.v];
+        const has = k => c.sv.includes(k);
+        if (!c.order) {
+          if (has(3)) v[2] = Math.atan2(-w[1], w[2]) / rd;
+          if (has(4)) v[3] = Math.asin(w[0]) / rd;
+          const τ = -q[2] / u[2];
+          if (has(1)) v[0] = (q[0] + u[0] * τ) / f;
+          if (has(2)) v[1] = (q[1] + u[1] * τ) / f;
+        } else {
+          if (has(3)) v[2] = Math.asin(-w[1]) / rd;
+          if (has(4)) v[3] = Math.atan2(w[0], w[2]) / rd;
+          const R = mul(mul(Rz(c.tz * rd), Ry(v[3] * rd)), Rx(v[2] * rd));
+          const ax = k => [R[0][k], R[1][k], R[2][k]];
+          const pt = add(q, u, -dot(q, ax(2)) / dot(u, ax(2)));
+          if (has(1)) v[0] = dot(pt, ax(0)) / f;
+          if (has(2)) v[1] = dot(pt, ax(1)) / f;
+        }
+        if (v.every((x, k) => Math.abs(x - c.v[k]) <= 1e-10 * (1 + Math.abs(x)))) continue;
+        if (pass > 4 * cbs.length) break; // (not settling: keep these)
+        const set = { ...cbSet, [c.i]: Object.fromEntries(c.sv.map(k => [k, v[k - 1]])) };
+        return fromZemax(txt, {
+          plane,
+          keepDummies,
+          config,
+          configs,
+          axisZ,
+          vertices,
+          glasses,
+          cbSet: set,
+          pass: pass + 1,
+        });
+      }
+      if (kept.length)
+        warn(
+          `chief-ray solves on surfaces ${kept.join(', ')} kept as the saved configuration has them (${out ? 'the system is projected onto a plane' : 'their form or field isn’t worked out here'})`,
+        );
+    }
     const u0 = r0.u;
     const Yw = unit([0, u0[2], -u0[1]]); // the drawn y: across the axis, in the file's y–z plane
     let E = r0.p; // entrance pupil: where a chief ray crosses the axis ray
+    let farPupil = false; // (the chief rays parallel in object space: the pupil at infinity, which a row 0 can't place)
     if (ok(xε)) {
       const r1 = ray(xε, fin ? 1e-3 * Math.max(1, Math.abs(obj) * 1e-3) : ε);
       // the point of the axis ray nearest the nearby chief ray
@@ -1181,6 +1516,7 @@
       const den = dot(c, c);
       const s = den ? dot(cross(w, r1.u), c) / den : NaN;
       if (Math.abs(s) < 1e7) E = add(r0.p, r0.u, s);
+      else farPupil = fin;
     }
     // Aperture: the entrance pupil's semi-diameter.
     const stopY = get(Z[G[si].zi] ?? {}, 'DIAM') * f;
@@ -1192,35 +1528,47 @@
     };
     let ap = NaN;
     if (head.FLOA) ap = stopY ? lateral(aim(0, stopY)) : NaN;
-    else if (head.FNUM && !fin)
-      ap = -num(head.FNUM[0][0]); // resolved from the EFL below
+    else if (head.FNUM)
+      ap = -num(head.FNUM[0][0]); // resolved from the EFL below (image space F/#: EFL / EPD, at any conjugate)
     else if (head.OBNA && fin)
       ap = Math.abs(dot(add(E, [0, 0, 0], -1), u0)) * Math.tan(Math.asin(num(head.OBNA[0][0])));
     else if (head.ENPD) ap = (num(head.ENPD[0][0]) * f) / 2;
     if (!(Math.abs(ap) > 0)) {
       ap = stopY || 10;
-      warn(`aperture type not read: pupil semi-diameter ${+ap.toPrecision(6)} mm`);
+      warn(
+        farPupil
+          ? `telecentric in object space (the entrance pupil at infinity): the pupil is put at the object surface, its semi-diameter ${+ap.toPrecision(6)} mm`
+          : `aperture type not read: pupil semi-diameter ${+ap.toPrecision(6)} mm`,
+      );
     }
     // Into this tool's frame (pupil at the origin, z along the object-space axis) and down the axis ray.
     const Xw = cross(Yw, u0);
     const T = p => [D3 ? dot(add(p, E, -1), Xw) : 0, dot(add(p, E, -1), Yw), dot(add(p, E, -1), u0)];
     const Td = v => [D3 ? dot(v, Xw) : 0, dot(v, Yw), dot(v, u0)];
+    const Tx = v => [dot(v, Xw), dot(v, Yw), dot(v, u0)]; // (a crystal axis: across the plane too)
     const rows = [{ t: 0, ap, R: fin ? T([0, 0, 0])[2] : 0 }];
+    let xIn = null;
     let r = { p: [0, 0, 0], u: [0, 0, 1], n: 1 };
     let nIn = 1;
     let fx = [1, 0, 0];
     let fy = [0, 1, 0]; // (3D: the incoming frame, carried as build carries it)
+    const vx = {};
     for (const [j, a] of A.entries()) {
-      const s = surf(a, T, Td);
+      const s = surf(a, T, Td, Tx);
+      vx[a.zi] = s.V;
+      s.xIn = xIn;
+      if (s.mirror) s.xOut = xIn;
       if (
         j === si &&
         !s.c &&
         !s.mirror &&
         !s.para &&
+        !a.gr &&
         s.n === nIn &&
         Math.hypot(...s.V) < 1e-6 * (1 + Math.abs(obj === Infinity ? 0 : obj))
       ) {
         nIn = s.n;
+        xIn = s.xOut;
         continue;
       } // the stop is the pupil
       const h = hit(s, r);
@@ -1239,20 +1587,27 @@
         _zi: a.zi, // (the file's surface: what identifies it across configurations)
         _drop: plain && (s.hidden || !a.name), // (a dummy plane: see below)
         _nsc: plain && a.nsc, // (a non-sequential group's port: never kept)
+        ...(a.xo && !s.mirror && crystalRow(a, s, pl)),
       });
-      if (a.cax && Math.abs(dot(Td(a.cax), h.u)) > 0.1)
-        warn(
-          `${a.name || 'surface ' + a.zi}: the crystal axis is not across the beam; its extraordinary ray is traced by the principal index alone (no walk-off)`,
-        );
       [fx, fy] = pl.fr;
       r = h;
-      nIn = h.n;
+      nIn = h.k ? s.xOut.ne : h.n; // (in a crystal, the principal index: |k| is the wave normal's own)
+      xIn = s.xOut;
+    }
+    /** A surface into a crystal, as its extraordinary ray: the ordinary index, its Abbe number, and the crystal axis in the
+     *  row's own frame (pl: its x and z). */
+    function crystalRow(a, s, pl) {
+      const w = s.xOut.ax;
+      const y = cross(pl.z, pl.x);
+      const cax = [pl.x, y, pl.z].map(e => +dot(w, e).toFixed(12) || 0);
+      return { no: a.xo[0], ...(a.xo[1] && { abbeO: a.xo[1] }), ...(a.xo[2] && { sellO: a.xo[2] }), cax };
     }
     // Dummy planes (no power, no change of index) that OpticStudio hides or that have no name, there to anchor coordinate
     // breaks, solves and merit-function targets, are dropped: the axis runs straight through them, so the distance to them
     // and on from them add up. Named, visible ones (focal planes, pupil planes, stops) are kept.
     /** A surface's rectangular aperture (a.rect: half-widths along the file's x and y) as row values: ap along the row's y,
-     *  apX along its x, about where the axis ray lands, which must be near the aperture's own centre, the vertex. */
+     *  apX along its x, about where the axis ray lands, which must be near the aperture's own centre (s.C: the vertex,
+     *  moved by its decenter); a note when it lands more than 1% of a half-width off it. */
     function rectAp(a, s, h, pl) {
       const who = a.name || 'surface ' + a.zi;
       const az = D3
@@ -1262,8 +1617,13 @@
           : 0; // (the file's y in the row's frame)
       const q = Math.round(az / 90);
       const [apX, ap] = q % 2 ? [a.rect[1], a.rect[0]] : a.rect;
-      if (Math.hypot(...add(h.p, s.V, -1)) > Math.min(ap, apX) / 2)
+      const off = Math.hypot(...add(h.p, s.C ?? s.V, -1));
+      if (off > Math.min(ap, apX) / 2)
         return void warn(`${who}: its rectangular aperture is not centred on the beam; left out`);
+      if (off > 0.01 * Math.min(ap, apX))
+        warn(
+          `${who}: its rectangular aperture is centred where the axis ray lands, ${+off.toPrecision(2)} mm from its own centre`,
+        );
       if (Math.abs(az - 90 * q) > 1)
         warn(
           `${who}: its rectangular aperture is turned ${+(az - 90 * q).toFixed(1)}° about the axis; drawn square to the surface’s own axes`,
@@ -1346,6 +1706,9 @@
       grid: 21,
       rows,
       warnings: [...warnings],
+      missing: [...missing].sort(),
+      catalogues: head.GCAT?.[0] ?? [],
+      ...(vertices && { vertices: vx }),
     };
   }
 
@@ -1374,6 +1737,8 @@
     ...s,
     n: s.mirror ? s.n : s.nIn,
     abbe: s.mirror ? 0 : i ? rows[i].abbe || 0 : 0,
+    sell: !s.mirror && i ? rows[i].sell : undefined, // (and its terms, its catalogue name)
+    glass: !s.mirror && i ? rows[i].glass : undefined,
     side: s.mirror ? s.side : -s.side,
     ap: 0,
   });
@@ -1556,7 +1921,12 @@
   Object.assign(Optics, {
     zemax,
     decodeText,
+    crystals,
+    nOf,
     GLASS,
+    GLASS_ABBE,
+    SELL,
+    parseAGF,
     fromZemax,
     reverseSystem,
     placeRows,

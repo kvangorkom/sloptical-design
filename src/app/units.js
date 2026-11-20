@@ -47,7 +47,48 @@
     const [a, b] = [sx, sy].map((v, i) => n3((g * v * f) / (ang ? k[i] : 1)));
     return `${a}×${b}${s}`;
   }
-  const api = { lenText, angText, waveText, spotSize, spotSizeXY, ANG };
+  /** A point (x, y) on a plot (mm) as its hover readout, "x a  y b unit": lengths in u.lat (auto: by the plot's
+   *  half-width R, so the unit holds still across it), or, with u.spot an angle unit and plate scales k = [kx, ky] (mm per
+   *  rad), angles. To the plot's resolution, px (mm per pixel); d prefixes each (Δ: from a centroid). */
+  function xyText(x, y, { u = {}, R = Math.max(Math.abs(x), Math.abs(y)), px = 0, k = [], d = '' } = {}) {
+    const ang = ANG[u.spot] && k[0] && k[1];
+    const [f, s] = ang ? ANG[u.spot] : (LEN[u.lat] ?? LEN[R < 0.1 ? 'um' : 'mm']);
+    const t = (v, i) => {
+      const g = f / (ang ? k[i] : 1);
+      const n = px > 0 ? Math.max(0, Math.min(8, -Math.floor(Math.log10(px * g)))) : -1; // (decimals: to the pixel)
+      return n < 0 ? num(v * g) : (v * g).toFixed(n).replace(/^-(?=[0.]*$)/, ''); // (no −0)
+    };
+    return `${d}x ${t(x, 0)}  ${d}y ${t(y, 1)}${s}`;
+  }
+  /** The hover readout on a plot (canvas c): at(x, y), from the cursor in c's CSS pixels, gives the text there, or nothing
+   *  off the plot; it shows by the cursor until the cursor leaves. Set again whenever the plot is redrawn: a readout
+   *  showing is redone with it (a live edit, the units changed), also on a canvas drawn afresh under a still cursor. */
+  const tip = { el: null, c: null, x: 0, y: 0 };
+  function tipAt(c, x, y) {
+    tip.el ??= Object.assign(document.body.appendChild(document.createElement('div')), {
+      className: 'plotTip',
+    });
+    Object.assign(tip, { c, x, y });
+    const r = c?.isConnected && c.getBoundingClientRect();
+    const s = r?.width ? c.hoverAt?.(x - r.left, y - r.top) : null;
+    tip.el.hidden = !s;
+    if (!s) return;
+    tip.el.textContent = s;
+    tip.el.style.left = Math.max(4, Math.min(x + 12, innerWidth - tip.el.offsetWidth - 4)) + 'px';
+    tip.el.style.top =
+      (y + 18 + tip.el.offsetHeight > innerHeight ? y - tip.el.offsetHeight - 6 : y + 18) + 'px';
+  }
+  function plotHover(c, at) {
+    c.hoverAt = at;
+    if (!c.dataset.hover) {
+      c.dataset.hover = 1;
+      c.addEventListener('pointermove', e => tipAt(c, e.clientX, e.clientY));
+      c.addEventListener('pointerleave', () => tipAt(null));
+    }
+    if (tip.c === c || (tip.c && !tip.c.isConnected && document.elementFromPoint(tip.x, tip.y) === c))
+      tipAt(c, tip.x, tip.y);
+  }
+  const api = { lenText, angText, waveText, spotSize, spotSizeXY, xyText, plotHover, ANG };
   if (typeof module === 'object') module.exports = api;
   else Object.assign(G, api);
 })(globalThis);

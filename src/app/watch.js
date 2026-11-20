@@ -166,6 +166,13 @@ const WQ = {
         g.fillStyle = heat(b.opd[k] / m);
         g.fillRect(P / 2 + p[0] * sc - cell / 2, P / 2 - p[1] * sc - cell / 2, cell, cell);
       });
+      return (x, y) => {
+        const n = b.w.pp.findIndex(
+          pp => Math.max(Math.abs(pp[0] * sc - x), Math.abs(pp[1] * sc - y)) <= cell / 2,
+        );
+        const at = `pupil ${xyText(x / sc, y / sc, { u: { lat: opts.uLat }, R: a, px: 1 / sc })}`;
+        return Math.hypot(x, y) <= 1.1 * a * sc && at + (n < 0 ? '' : `  W ${wWave(b.opd[n])}`);
+      };
     },
   },
   mapS: {
@@ -187,6 +194,8 @@ const WQ = {
           1.5,
         ),
       );
+      const sc = (P / 2 - 3) / R;
+      return (x, y) => xyText(x / sc, y / sc, { u: { lat: opts.uLat }, R: R / 1.1, px: 1 / sc, d: 'Δ' });
     },
   },
   mapF: {
@@ -208,6 +217,7 @@ const WQ = {
       }
       g.fillStyle = fc(w.fi);
       pts.forEach(p => g.fillRect(P / 2 + p[0] * sc - 0.75, P / 2 - p[1] * sc - 0.75, 1.5, 1.5));
+      return (x, y) => xyText(x / sc, y / sc, { u: { lat: opts.uLat }, R: R / 1.1, px: 1 / sc });
     },
   },
 };
@@ -423,9 +433,11 @@ function renderWatch() {
     g.clearRect(0, 0, P, P);
     g.strokeStyle = tok('--line');
     g.strokeRect(0.5, 0.5, P - 1, P - 1);
+    let at = null; // (a picture's hover readout: pic returns it)
     try {
-      if (ok(w)) WQ[w.q].pic(w, g, P);
+      if (ok(w)) at = WQ[w.q].pic(w, g, P);
     } catch {}
+    plotHover(c, at && ((x, y) => at(x - P / 2, P / 2 - y)));
   });
 }
 $('wList').onclick = e => {

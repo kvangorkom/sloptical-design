@@ -1422,7 +1422,12 @@ describe('Zemax import (fromZemax)', () => {
       1e-9,
       'CURV 0.1/in with light travelling −z: centre of curvature toward the incoming light',
     );
-    near(im.rows[2].n, 1.5168, 0);
+    near(
+      im.rows[2].n,
+      O.sellN(O.SELL['N-BK7'], 0.6328),
+      1e-12,
+      'N-BK7 (n_d 1.5168) at the primary wavelength',
+    );
     assert.equal(
       O.decodeText(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(t, 'utf16le')])),
       t,

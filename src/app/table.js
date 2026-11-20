@@ -1,5 +1,6 @@
 // table.js — the surface list: one row per surface, edited in place.
 function renderTable() {
+  for (const i of tsel) if (i < 1 || i >= sys.rows.length) tsel.delete(i);
   hideJog();
   hideLock();
   const num = (i, k, v) =>
@@ -20,7 +21,7 @@ function renderTable() {
     sys.rows
       .map(
         (r, i) =>
-          `<tr data-i="${i}"><td class="idx" title="${i ? 'Pin footprint' : ''}">${i || ''}</td>` +
+          `<tr data-i="${i}"${tsel.has(i) ? ' class="sel"' : ''}><td class="idx"${i ? ' tabindex="-1" title="Pin footprint · select (Shift: add or remove) · drag to move"' : ''}>${i || ''}</td>` +
           (i
             ? `<td><input class="name" data-k="name" value="${esc(r.name)}" placeholder="S${i}" aria-label="Name of S${i}"></td>` +
               `<td><select data-k="type" aria-label="Type of S${i}">${TYPES.map(t => `<option${t === typeOf(r) ? ' selected' : ''}>${t}</option>`)}</select>${dpBox(r, i)}</td>`
@@ -103,6 +104,7 @@ $('tbl').onchange = ({ target: el }) => {
 };
 $('tbl').onkeydown = e => {
   const el = e.target;
+  if (el.matches('td.idx')) return selKey(e);
   if (!el.matches('.num, .name')) return;
   if (e.key === 'Enter') el.blur();
   if (e.key === 'Escape' && el.value !== el.dataset.orig) {
@@ -125,16 +127,24 @@ $('tbl').onkeydown = e => {
     update();
   }
 };
-$('tbl').onclick = ({ target: el }) => {
+$('tbl').onclick = e => {
+  const el = e.target;
   const tr = el.closest('tbody tr');
   if (!tr) return;
   const i = +tr.dataset.i;
   const R = sys.rows;
   const act = el.dataset.act;
   if (el.matches('.idx') && i) {
-    hov.pinned = true;
-    hov.at = popNear(i - 1);
-    setHov({ i: i - 1 });
+    el.focus({ preventScroll: true }); // (its keys: Alt+↑/↓, Esc)
+    if (e.shiftKey) tsel.has(i) ? tsel.delete(i) : tsel.add(i);
+    else {
+      tsel.clear();
+      tsel.add(i);
+      hov.pinned = true;
+      hov.at = popNear(i - 1);
+      setHov({ i: i - 1 });
+    }
+    markSel();
   }
   if (act === 'foci') return lk?.ri === i ? hideLock() : showLock(i, el.closest('button'));
   if (act === 'asph') return ak?.ri === i ? hideAsph() : showAsph(i, el.closest('button'));
@@ -155,22 +165,31 @@ $('tbl').onclick = ({ target: el }) => {
     update();
   }
 };
-/** Keep row references (tilt pivots, popups) on the same rows when row `at` is deleted (dir −1) or one is inserted after it (+1).
- *  Call before the splice. A probe in a deleted row's gap moves into the merged gap; a probe past a split point moves on. */
+/** Keep row references (tilt pivots, popups, watched values, the selection) on the same rows when row `at` is deleted
+ *  (dir −1) or one is inserted after it (+1); or, with a map (old index → new: rows reordered, Optics.moveRows, whose rows
+ *  carry their own references), as it says. Call before the splice. A probe in a deleted row's gap moves into the merged
+ *  gap; a probe past a split point moves on; a probe in a gap a reorder split or merged closes. */
 function reindex(at, dir) {
   const R = sys.rows;
-  const move = ri => (dir > 0 ? ri + (ri > at) : ri === at ? null : ri - (ri > at));
-  R.forEach(r => {
-    if (Number.isInteger(r.pivot?.at)) {
-      const v = move(r.pivot.at);
-      v === null ? delete r.pivot : (r.pivot.at = v);
-    }
-    for (const f of ['f1', 'f2'])
-      if (Number.isInteger(r.lock?.[f]?.at)) {
-        const v = move(r.lock[f].at);
-        v === null ? delete r.lock[f] : (r.lock[f].at = v);
+  const map = Array.isArray(at) ? at : null;
+  const move = map
+    ? ri => map[ri] ?? null
+    : ri => (dir > 0 ? ri + (ri > at) : ri === at ? null : ri - (ri > at));
+  const sel = [...tsel].map(move).filter(i => i > 0);
+  tsel.clear();
+  sel.forEach(i => tsel.add(i));
+  if (!map)
+    R.forEach(r => {
+      if (Number.isInteger(r.pivot?.at)) {
+        const v = move(r.pivot.at);
+        v === null ? delete r.pivot : (r.pivot.at = v);
       }
-  });
+      for (const f of ['f1', 'f2'])
+        if (Number.isInteger(r.lock?.[f]?.at)) {
+          const v = move(r.lock[f].at);
+          v === null ? delete r.lock[f] : (r.lock[f].at = v);
+        }
+    });
   sys.watch = (sys.watch ?? []).filter(w => {
     if (!w.ri) return true;
     const v = move(w.ri);
@@ -185,6 +204,9 @@ function reindex(at, dir) {
     if (t.i !== undefined) {
       const v = move(t.i + 1);
       v === null ? closePop(p) : (t.i = v - 1);
+    } else if (map) {
+      if ((map[t.j + 1] ?? R.length) === map[t.j] + 1) t.j = map[t.j];
+      else closePop(p); // (its gap was split or merged)
     } else if (dir < 0 && t.j === at) {
       t.j--;
       t.s += R[at - 1].t;
@@ -207,3 +229,137 @@ $('tbl').onmouseover = e => {
 $('tbl').onmouseleave = () => {
   if (!hov.pinned) setHov(null);
 };
+
+/** The selection's rows (the table's # cells) shown as selected, in the table and the view. */
+function markSel() {
+  [...($('tbl').tBodies[0]?.rows ?? [])].forEach((tr, k) => tr.classList.toggle('sel', tsel.has(k)));
+  draw();
+}
+/** The selection, to be put back on the same surfaces once the rows are replaced (undo, redo): each selected row found
+ *  again by its id (with configurations), else by its values, leaving out what a move changes (its distance out, solves,
+ *  and references to rows by index); all of them or none. Returns the function that puts it back. */
+function selKeep() {
+  const sig = r => r.id ?? JSON.stringify({ ...r, t: 0, solve: 0, lock: 0, pivot: 0 });
+  const want = [...tsel]
+    .sort((a, b) => a - b)
+    .map(i => sys.rows[i])
+    .filter(Boolean)
+    .map(sig);
+  return () => {
+    const used = new Set();
+    const at = want.map(s => {
+      const i = sys.rows.findIndex((r, k) => k && !used.has(k) && sig(r) === s);
+      used.add(i);
+      return i;
+    });
+    tsel.clear();
+    if (at.every(i => i > 0)) at.forEach(i => tsel.add(i));
+    markSel();
+  };
+}
+/** Move the selected rows to after row `after` (Optics.moveRows; with configurations, in every one that has them: the pool's
+ *  order changes). The optics after stay put along the axis where the block fits its new gap. One undo step. */
+function moveSel(after) {
+  const R = sys.rows;
+  const sel = [...tsel].filter(i => i > 0 && i < R.length).sort((a, b) => a - b);
+  while (tsel.has(after)) after--;
+  if (VIEWER || !sel.length || after < 0) return;
+  const res = Optics.moveRows(R, sel, after);
+  if (res.map.every((v, i) => v === i)) return;
+  const runs = sel.reduce((g, i) => (g.at(-1)?.at(-1) === i - 1 ? g.at(-1).push(i) : g.push([i]), g), []);
+  const what = runs
+    .map(g => (g.length > 1 ? `${label(g[0] - 1)}–${label(g.at(-1) - 1)}` : label(g[0] - 1)))
+    .join(', ');
+  const where = after ? label(after - 1) : 'the pupil';
+  commit();
+  hideLock();
+  hideAsph();
+  reindex(res.map);
+  const { note } = sys.configs
+    ? Optics.moveRowsAll(
+        sys,
+        sel.map(i => R[i].id),
+        R[after].id,
+      )
+    : (R.splice(0, R.length, ...res.rows), res);
+  good = null; // (Stigmatic: the same rows in another order, not an edit to one of them)
+  renderTable();
+  update();
+  $('tbl')
+    .querySelector(`tr[data-i="${Math.min(...tsel)}"] td.idx`)
+    ?.focus();
+  toast(`Moved ${what} after ${where}${note ? ` · ${note}` : ''}`);
+}
+/** Keys on a # cell: Alt+↑/↓ move the selection a row up or down, Esc clears it. */
+function selKey(e) {
+  if (e.key === 'Escape' && tsel.size) {
+    tsel.clear();
+    markSel();
+  } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && tsel.size) {
+    const up = e.key === 'ArrowUp';
+    const sel = [...tsel].sort((a, b) => a - b);
+    let k = up ? sel[0] - 1 : sel.at(-1) + 1; // the row it passes
+    while (tsel.has(k)) k += up ? -1 : 1;
+    if (k >= 1 && k < sys.rows.length) moveSel(up ? k - 1 : k);
+  } else return;
+  e.preventDefault();
+  e.stopPropagation(); // (not the view's keys)
+}
+// drag the selection by a # cell: rows are draggable only while the pointer is down on one
+let tdrag = null;
+const dropLine = after =>
+  [...($('tbl').tBodies[0]?.rows ?? [])].forEach((tr, k) => tr.classList.toggle('drop', k === after));
+const undrag = () => {
+  tdrag = null;
+  dropLine(null);
+  $('tbl')
+    .querySelectorAll('tr[draggable]')
+    .forEach(tr => tr.removeAttribute('draggable'));
+};
+$('tbl').addEventListener('pointerdown', e => {
+  const tr = e.target.closest('td.idx')?.closest('tbody tr');
+  if (tr && +tr.dataset.i && !VIEWER && !e.shiftKey) tr.draggable = true;
+});
+$('tbl').addEventListener('pointerup', undrag);
+$('tbl').addEventListener('mousedown', e => {
+  if (e.shiftKey && e.target.matches('td.idx')) e.preventDefault(); // (not the page's text selection)
+});
+$('tbl').addEventListener('dragstart', e => {
+  const tr = e.target.closest?.('tbody tr[draggable]');
+  if (!tr) return;
+  const i = +tr.dataset.i;
+  if (!tsel.has(i)) {
+    tsel.clear();
+    tsel.add(i);
+    markSel();
+  }
+  tdrag = [...tsel];
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', tdrag.map(k => label(k - 1)).join(', '));
+});
+/** The gap the pointer is over: after the row above the middle of the row it is on (−1: above the pupil, nowhere). */
+const gapAt = e => {
+  const tr = e.target.closest?.('tbody tr');
+  if (!tr) return -1;
+  const r = tr.getBoundingClientRect();
+  return +tr.dataset.i - (e.clientY < r.top + r.height / 2);
+};
+$('tbl').addEventListener('dragover', e => {
+  if (!tdrag) return;
+  const after = gapAt(e);
+  dropLine(after);
+  if (after < 0) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+});
+$('tbl').addEventListener('dragleave', e => {
+  if (tdrag && !$('tbl').contains(e.relatedTarget)) dropLine(null);
+});
+$('tbl').addEventListener('drop', e => {
+  if (!tdrag) return;
+  e.preventDefault();
+  const after = gapAt(e);
+  undrag();
+  moveSel(after);
+});
+$('tbl').addEventListener('dragend', undrag);

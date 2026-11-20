@@ -82,3 +82,40 @@ test('Zemax: every wavelength (the primary first) and model glasses with their A
     'one wavelength: none listed',
   );
 });
+
+test('Sellmeier terms: every catalogue glass’s give its n_d and V_d (a mistyped term would not)', () => {
+  for (const [name, c] of Object.entries(O.SELL)) {
+    const n = l => O.sellN(c, l);
+    near(n(d), O.GLASS[name], 3e-5, `${name} n_d`);
+    near((n(d) - 1) / (n(F) - n(C)), O.GLASS_ABBE[name], name === 'SAPPHIRE' ? 0.1 : 0.03, `${name} V_d`);
+  }
+  near(O.sellN(O.SELL['N-BK7'], 1.064), 1.5066, 1e-4, 'N-BK7 at 1.064 µm');
+  near(O.sellN(O.SELL.F_SILICA, 0.2), 1.5505, 1e-3, 'fused silica at 0.2 µm');
+});
+
+test('a row with Sellmeier terms disperses by them, from its own index at the primary wavelength', () => {
+  const c = O.SELL['N-SF11'];
+  const rows = [
+    { R: 0, t: 20, ap: 10 },
+    { ...DEF, R: 100, t: 5, n: O.sellN(c, 0.5), abbe: 25.68, sell: c },
+    { ...DEF, R: -100, t: 100 },
+    { ...DEF },
+  ];
+  const S = O.build(rows);
+  for (const l of [0.4, 0.7, 1.5])
+    near(O.atWavelength(S, rows, l, 0.5)[0].n, O.sellN(c, l), 1e-14, `at ${l} µm`);
+  near(
+    O.atWavelength(S, rows, 0.4, 0.5)[1].nIn,
+    O.sellN(c, 0.4),
+    1e-14,
+    'the index before the next surface too',
+  );
+  rows[1].n += 0.01; // (an edited index keeps the glass's dispersion)
+  near(O.atWavelength(O.build(rows), rows, 0.4, 0.5)[0].n, O.sellN(c, 0.4) + 0.01, 1e-14);
+  const cauchy = O.nAt(rows[1].n, 25.68, 0.4, 0.5);
+  assert.ok(
+    Math.abs(O.atWavelength(O.build(rows), rows, 0.4, 0.5)[0].n - cauchy) > 5e-3,
+    'not the two-term law (6e-3 off at 0.4 µm)',
+  );
+  assert.ok(O.dispersive([rows[0], { ...rows[1], abbe: 0 }]), 'terms alone disperse');
+});

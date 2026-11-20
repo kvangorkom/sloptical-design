@@ -43,11 +43,14 @@ function helpDialog(view = 'keys') {
     ['Enter / Esc', 'table: commit / revert a value'],
     ['↑ ↓', 'table: nudge (Shift ×10)'],
     ['Tab', 'table: next value'],
+    [`# / ${S}#`, 'table: select a surface / add or take one out (Esc: none)'],
+    ['drag #', 'table: move the selected surfaces to another gap (downstream stays put)'],
+    [`${A}↑ ↓`, 'table, on a #: move the selected surfaces one row'],
   ];
   const feats = [
     [
       'Surface list',
-      'conic surfaces placed along the traced axis ray; tilts steer it, with no coordinate breaks.',
+      'conic surfaces placed along the traced axis ray; tilts steer it, with no coordinate breaks. Select rows by their # (Shift: several) and drag them to another gap to reorder: the gaps they leave close and the block is centred in the new one, so what follows stays put (in every configuration).',
     ],
     [
       'Double pass',
@@ -96,7 +99,7 @@ function helpDialog(view = 'keys') {
     ],
     [
       'Popups',
-      'Values, footprint, spot, WFE and extension tabs for any surface or any point on the beam; click an optic to pin its popup on its Values tab and edit them there. A pinned popup’s chips show or hide each field (and, on Spot and WFE, each wavelength); with several wavelengths, the WFE tab has a row per wavelength (in its own waves) and the spot’s Airy disks are each wavelength’s, on its own spot.',
+      'Values, footprint, spot, WFE and extension tabs for any surface or any point on the beam; click an optic to pin its popup on its Values tab and edit them there. A pinned popup’s chips show or hide each field (and, on Spot and WFE, each wavelength), and with configurations each one that has the surface (the active one alone at first): footprints and spots of several on the same plot, each in its colour and in the active one’s frame (to compare where each one’s light lands), WFE and fringes side by side; with several wavelengths, the WFE tab has a row per wavelength (in its own waves) and the spot’s Airy disks are each wavelength’s, on its own spot.',
     ],
     [
       'Options',
@@ -117,7 +120,7 @@ function helpDialog(view = 'keys') {
     ],
     [
       'Wavelengths',
-      'list several (µm, the reference first) and give glasses an Abbe number (V column): the layout and spot diagrams show each wavelength in its colour, and the watch window has axial and lateral colour. The reference wavelength’s ray is the optical axis: with a grating, changing it moves the optics after the grating (it asks first).',
+      'list several (µm, the reference first) and give glasses an Abbe number (V column; catalogue glasses and crystals from a Zemax file disperse by their Sellmeier terms until you type one): the layout and spot diagrams show each wavelength in its colour, and the watch window has axial and lateral colour. The reference wavelength’s ray is the optical axis: with a grating, changing it moves the optics after the grating (it asks first).',
     ],
     ['Examples', 'the Examples menu loads an example design into this tab.'],
     [

@@ -13,7 +13,6 @@ const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v314.0.7/full/';
 /** Pyodide's own files and their hashes: a file that doesn't match is refused. The packages it fetches (numpy, …) are
  *  checked against the hashes in pyodide-lock.json, so these cover everything it loads. Update them with PYODIDE (the
  *  files are the same as the npm package's: openssl dgst -sha384 -binary FILE | openssl base64 -A). */
-
 const PY_SRI = {
   'pyodide.mjs': 'sha384-Lp79fMwxa4n2BLtugpUAoQMlbxIdg8iCUiP1r3h7nJLkQjwlXT1JzZTeHVL+f4Dg',
   'pyodide.asm.mjs': 'sha384-/2281iaC0Iimw0B3Kagy1DBfZcJG3W4KYW+EmOqhsdY3fR9BJ88FE2Zt6y0KQKpa',
@@ -606,6 +605,7 @@ function extDraw(p, e, r) {
   pc.style.height = H + 'px';
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
+  plotHover(pc, null);
   const say = lines => {
     g.font = '11px ' + tok('--mono');
     g.fillStyle = tok('--mute');
@@ -617,7 +617,7 @@ function extDraw(p, e, r) {
     return say(e.err ? [`${e.name}: ${e.err}`] : ['Loading Python… (the first time takes a few seconds)']);
   if (!r) return say(['Running…']);
   if (r.err) return say([`${e.name} raised an error:`, ...pyErr(r.err)]);
-  plotSpec(g, r.out, W, H);
+  plotHover(pc, plotSpec(g, r.out, W, H));
 }
 /** The last lines of a Python traceback, without the bridge's own frame. */
 function pyErr(err) {
@@ -757,9 +757,10 @@ function wrap(g, lines, w) {
     return [...out, cur];
   });
 }
-/** Draw an extension's result: { series: [{x, y, label?, points?, color?}], xlabel, ylabel, xlog, ylog, xlim, ylim
+/** Draw an extension's result: { series: [{x, y, label?, points?, color?, dash?}], xlabel, ylabel, xlog, ylog, xlim, ylim
  *  ([lo, hi], either null for automatic), hlines: [{y, label?}], vlines: [{x, label?}], notes: [text], title }. Series are
- *  lines, or dots with points: true; anything past a fixed limit is clipped. */
+ *  lines, or dots with points: true; anything past a fixed limit is clipped. Returns its hover readout (plotHover): the
+ *  axes' values under the cursor, in the script's own units (its labels'). */
 function plotSpec(g, o, W, H) {
   const ser = (o.series ?? []).map(sr => ({
     ...sr,
@@ -782,7 +783,7 @@ function plotSpec(g, o, W, H) {
     g.fillText(l, 6, bottom + 14 * k + 12);
   });
   const all = ser.flatMap(sr => sr.pts);
-  if (!all.length) return;
+  if (!all.length) return null;
   const tr = log => (log ? v => Math.log10(v) : v => v);
   const fx = tr(o.xlog);
   const fy = tr(o.ylog);
@@ -898,9 +899,11 @@ function plotSpec(g, o, W, H) {
     g.lineWidth = 1.5;
     if (sr.points) sr.pts.forEach(([x, y]) => g.fillRect(X(x) - 1.5, Y(y) - 1.5, 3, 3));
     else {
+      g.setLineDash(Array.isArray(sr.dash) ? sr.dash : []); // (dash: a line's dash pattern, px)
       g.beginPath();
       sr.pts.forEach(([x, y], n) => g[n ? 'lineTo' : 'moveTo'](X(x), Y(y)));
       g.stroke();
+      g.setLineDash([]);
     }
   });
   g.restore();
@@ -912,4 +915,12 @@ function plotSpec(g, o, W, H) {
       g.fillText(sr.label, R - 2, T + 10 + 12 * k);
       g.textAlign = 'left';
     });
+  const un = (log, v) => (log ? 10 ** v : v);
+  const v3 = v => (Math.abs(v) >= 1e4 || (v && Math.abs(v) < 1e-3) ? v.toExponential(2) : +v.toPrecision(4));
+  return (x, y) =>
+    x >= L &&
+    x <= R &&
+    y >= T &&
+    y <= Bm &&
+    `${o.xlabel || 'x'} ${v3(un(o.xlog, x0 + ((x - L) / (R - L)) * (x1 - x0)))}  ${o.ylabel || 'y'} ${v3(un(o.ylog, y0 + ((Bm - y) / (Bm - T)) * (y1 - y0)))}`;
 }

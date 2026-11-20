@@ -220,12 +220,12 @@ function setBeam(R) {
   P.R = R;
   $('fields').value = sys.fields.map(fstr).join(', ');
 }
-const setVal = (r, k, v) =>
-  r === sys.rows[0] && k === 'R'
-    ? setBeam(v)
-    : (k === 'tiltY' || k === 'clock' || k === 'abbe') && !v
-      ? delete r[k]
-      : (r[k] = v); // (no 3D keys at 0: planar designs stay as they were)
+function setVal(r, k, v) {
+  if (r === sys.rows[0] && k === 'R') return setBeam(v);
+  if (k === 'abbe') (delete r.sell, delete r.glass); // (a typed Abbe number makes a catalogue glass a model one; a typed n keeps its terms)
+  if ((k === 'tiltY' || k === 'clock' || k === 'abbe') && !v) delete r[k];
+  else r[k] = v; // (no 3D keys at 0: planar designs stay as they were)
+}
 // S: surfaces; AX[j]: start point and direction of axis segment j (pupil → S1 is j = 0; segment j ends on S[j]);
 // T / B: per field, ray-state arrays [start, ...after each surface] for the drawn fan / the N×N pupil grid; C: cone outlines.
 let AOIc = []; // per surface: the chief rays' angles of incidence (chiefAOI)
@@ -428,9 +428,9 @@ function withLayout(L, fn) {
     ({ rows: sys.rows, S, AX, T, B, BW, C, CJ, AOIc, AXB, TB, BB } = keep);
   }
 }
-const layoutOf = rows => {
+const layoutOf = (rows, own) => {
   const keep = [sys.fields, sys.lambda, sys.lambdas];
-  if ((rows[0].fields ?? sys.fields).length === sys.fields.length) beamIn(rows[0]); // (its own beam, field for field)
+  if (own || (rows[0].fields ?? sys.fields).length === sys.fields.length) beamIn(rows[0]); // (its own beam, field for field; own: always)
   try {
     return withLayout({ rows, S, AX, T, B, BW, C, CJ, AOIc }, () => {
       layout();

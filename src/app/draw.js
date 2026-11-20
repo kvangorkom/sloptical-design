@@ -1247,7 +1247,9 @@ function coneLayer(o, W, H, dpr) {
   );
   ctx.globalAlpha = 1;
 }
-/** The selected optics: pinned or docked popups', the one whose foci are being pinned, and the one being edited in the table. */
+const tsel = new Set(); // rows selected in the table (their # cells: table.js)
+/** The selected optics: pinned or docked popups', the one whose foci are being pinned, the one being edited in the table,
+ *  and the rows selected there. */
 function selected() {
   const el = $('tbl').ownerDocument.activeElement;
   const tr = el?.closest?.('#tbl tr[data-i]') ?? ($('jog').contains(el) ? jt?.closest('tr[data-i]') : null);
@@ -1258,6 +1260,7 @@ function selected() {
         .map(p => p.tgt?.i),
       lk?.ri - 1,
       tr ? +tr.dataset.i - 1 : undefined,
+      ...[...tsel].map(i => i - 1),
     ].filter(i => i >= 0),
   );
 }

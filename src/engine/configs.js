@@ -31,29 +31,7 @@
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const inConfig = (row, c) => !row.only || row.only.includes(c.id);
 
-  /** Row indices of references (lock targets, pivots) → '@id' (to the pool), or back (from it). */
-  function mapRefs(row, f) {
-    for (const k of ['f1', 'f2']) {
-      const t = row.lock?.[k];
-      if (t && t.at !== undefined) {
-        const v = f(t.at);
-        if (v === null) delete row.lock[k];
-        else t.at = v;
-      }
-      if (t && t.space !== undefined) {
-        // a held point's space (after surface `space`): by its row, like a target
-        const v = f(Number.isInteger(t.space) ? t.space + 1 : t.space);
-        if (v === null) delete t.space;
-        else t.space = Number.isInteger(v) ? v - 1 : v;
-      }
-    }
-    if (row.pivot && row.pivot.at !== undefined && row.pivot.at !== 'coc') {
-      const v = f(row.pivot.at);
-      if (v === null) delete row.pivot;
-      else row.pivot.at = v;
-    }
-    return row;
-  }
+  const { mapRefs } = Optics; // row indices of references (lock targets, pivots) → '@id' (to the pool), or back (from it)
   const toPool = (row, ids) =>
     mapRefs(row, at => (Number.isInteger(at) ? (ids[at] ? '@' + ids[at] : null) : at));
   const fromPool = (row, ids) =>
@@ -332,6 +310,65 @@
     sys.rows = configRows(sys, C.active);
   }
 
+  /** Move rows `ids` to after row `afterId` (moved itself: the one before it that isn't), in every configuration: the pool's
+   *  order changes, and each configuration having any of them closes and centres the gaps (Optics.moveRows) with its own
+   *  distances. A value that comes out the same in every configuration stays shared. Mutates sys; returns { map, note } for
+   *  the active configuration (map: old row index → new). */
+  function moveRowsAll(sys, ids, afterId) {
+    const C = sys.configs;
+    const moved = new Set(ids.filter(id => id !== C.rows[0].id)); // (the pupil stays first)
+    let ai = C.rows.findIndex(r => r.id === afterId);
+    while (ai >= 0 && moved.has(C.rows[ai].id)) ai--;
+    const none = { map: sys.rows.map((_, i) => i), note: '' };
+    if (ai < 0 || !moved.size) return none;
+    const before = C.list.map((_, k) => configRows(sys, k));
+    const rest = C.rows.filter(r => !moved.has(r.id));
+    const at = rest.indexOf(C.rows[ai]);
+    C.rows = [...rest.slice(0, at + 1), ...C.rows.filter(r => moved.has(r.id)), ...rest.slice(at + 1)];
+    let out = none;
+    const changes = [];
+    before.forEach((rows, ci) => {
+      const sel = rows.flatMap((r, i) => (moved.has(r.id) ? [i] : []));
+      if (!sel.length) return;
+      const path = poolPath(sys, ci).map(r => r.id);
+      const res = Optics.moveRows(
+        rows,
+        sel,
+        rows.findIndex(r => r.id === path[path.indexOf(rows[sel[0]].id) - 1]),
+      );
+      if (ci === C.active) out = res;
+      res.rows.forEach(r => {
+        const o = rows.find(q => q.id === r.id);
+        for (const k of ['t', 'solve', 'lock']) if (!same(o[k], r[k])) changes.push([ci, r.id, k, r[k]]);
+      });
+    });
+    const keys = [...new Set(changes.map(([, id, k]) => id + ' ' + k))].map(s => s.split(' '));
+    const varied = new Set(keys.filter(([id, k]) => variesByConfig(sys, id, k)).map(x => x.join(' ')));
+    for (const [ci, id, k, v] of changes) {
+      if (k === 't' && C.list[ci].solved?.[id]) put(C.list[ci].solved, id, 't', undefined); // (placed now, not solved)
+      setIn(sys, ci, id, k, v);
+    }
+    for (const [id, k] of keys) {
+      // made to vary only by the move, but alike everywhere: shared again
+      if (varied.has(id + ' ' + k) || !variesByConfig(sys, id, k)) continue;
+      const cs = configsOf(sys, id);
+      const vals = cs.map(ci => configRows(sys, ci).find(r => r.id === id)[k]);
+      if (!vals.every(v => same(v, vals[0]))) continue;
+      const rows = configRows(sys, cs[0]);
+      putBase(
+        sys,
+        id,
+        k,
+        vals[0],
+        rows.map(r => r.id),
+      );
+      for (const c of C.list) if (c.set?.[id]) put(c.set, id, k, undefined);
+    }
+    forkDistances(sys);
+    sys.rows = configRows(sys, C.active);
+    return { map: out.map, note: out.note };
+  }
+
   /** A configuration's rows with its solves and locks applied (for drawing or exporting one that isn't active). */
   function solvedConfig(sys, ci) {
     const rows = configRows(sys, ci);
@@ -353,6 +390,7 @@
     setMember,
     forkDistances,
     solvedConfig,
+    moveRowsAll,
   });
   if (typeof module === 'object') module.exports = Optics;
 })(typeof module === 'object' ? require('./python.js') : globalThis.Optics);

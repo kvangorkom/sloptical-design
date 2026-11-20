@@ -510,9 +510,10 @@
     return out;
   }
 
-  // ── Wavelengths. A refracting row's n is its index at the primary wavelength λ0; an optional Abbe number (row.abbe, at
-  // the d line: (n_d − 1)/(n_F − n_C)) sets how it changes with wavelength, by a two-term Cauchy law n = A + B/λ². Rows without
-  // one don't disperse. (A sketch's model: real glass catalogues fit several terms.) A grating (row.lines) disperses too.
+  // ── Wavelengths. A refracting row's n is its index at the primary wavelength λ0; how it changes with wavelength is set
+  // by the row's Sellmeier terms (row.sell, a catalogue glass's or crystal's: see sellN) if it has them, else by an Abbe
+  // number (row.abbe, at the d line: (n_d − 1)/(n_F − n_C)) through a two-term Cauchy law n = A + B/λ². Rows with neither
+  // don't disperse. A grating (row.lines) disperses too.
   const LF = 0.4861327; // µm: the F, d and C lines
   const LD = 0.5875618;
   const LC = 0.6562725;
@@ -521,21 +522,38 @@
     !abbe || n === 1 || lam === lam0
       ? n
       : n + ((n - 1) / abbe / (LF ** -2 - LC ** -2)) * (lam ** -2 - lam0 ** -2);
-  /** Whether any row disperses (has an Abbe number after a refracting surface into glass). */
+  /** Index at lam (µm) by Sellmeier terms c = [B1, C1, B2, C2, …]: n² = 1 + Σ B λ² / (λ² − C), C in µm² (OpticStudio's
+   *  Sellmeier 1, the form glass catalogues give). */
+  const sellN = (c, lam) =>
+    Math.sqrt(1 + c.reduce((s, B, i) => (i % 2 ? s : s + (B * lam * lam) / (lam * lam - c[i + 1])), 0));
+  /** Index at lam of a medium with index n at lam0: moved as its Sellmeier terms sell move it (exact when n is theirs at
+   *  lam0; an edited n keeps the glass's dispersion), else by its Abbe number (nAt). */
+  const nLam = (n, abbe, sell, lam, lam0) =>
+    sell && n !== 1 && lam !== lam0 ? n + sellN(sell, lam) - sellN(sell, lam0) : nAt(n, abbe, lam, lam0);
+  /** Whether any row disperses (has Sellmeier terms or an Abbe number after a refracting surface into glass). */
   const dispersive = rows =>
-    rows.some((r, i) => i && (r.lines || (r.type !== 'mirror' && r.abbe && r.n !== 1)));
+    rows.some((r, i) => i && (r.lines || (r.type !== 'mirror' && (r.abbe || r.sell) && r.n !== 1)));
   /** Surfaces S (built at lam0, which sets where everything is) with the indices at wavelength lam: a ray traced through these
    *  takes the path that wavelength takes through the same optics. */
   function atWavelength(S, rows, lam, lam0) {
     if (lam === lam0 || !dispersive(rows)) return S;
     let nIn = S[0]?.nIn ?? 1; // (each surface's index before it too: a double pass goes back into it)
+    let xIn = null; // (and the crystal before it: see hit in trace.js)
     const out = S.map((s, i) => {
       const r = rows[i + 1];
       const g = s.gk && { lam }; // (a grating diffracts by the wavelength)
-      if (s.mirror) return g ? { ...s, ...g } : s; // (a plain mirror is the same surface)
-      const n = r.abbe ? nAt(r.n, r.abbe, lam, lam0) : s.n;
-      const q = n === s.n && nIn === s.nIn && !g ? s : { ...s, n, nIn, ...g };
+      if (s.mirror) {
+        const x = xIn && xIn !== s.xIn && { xIn, xOut: xIn };
+        return g || x ? { ...s, ...g, ...x } : s; // (a plain mirror is the same surface)
+      }
+      const n = r.abbe || r.sell ? nLam(r.n, r.abbe, r.sell, lam, lam0) : s.n;
+      // a crystal: both its indices at this wavelength (the ordinary one by its own terms or Abbe number)
+      const xOut = s.xOut && { ...s.xOut, ne: n, no: nLam(r.no, r.abbeO, r.sellO, lam, lam0) };
+      const same = n === s.n && nIn === s.nIn && !g && !xOut && !s.xIn;
+      const q = same ? s : { ...s, n, nIn, ...g, xIn: xIn ?? s.xIn, xOut: xOut ?? s.xOut };
+      if (xOut) q.no = xOut.no;
       nIn = n;
+      xIn = xOut ?? null;
       return q;
     });
     return Object.assign(out, { beam: S.beam, ap: S.ap, dp: S.dp });
@@ -614,7 +632,23 @@
     };
   }
 
+  /** Spot sizes against wavelength: at each λ (µm) of lams, for each field, the pupil grid (radius a, n × n) traced through
+   *  the same optics at that wavelength (atWavelength; the optics placed by lam0) and measured where `on` takes each ray
+   *  (its states, [start, ...after each surface], → a point [x, y], or null where it doesn't get there): spot() of the
+   *  points (centroid, RMS radius, RMS spreads in x and y) and how many there were, or null with fewer than two. */
+  function spotsVsLam(S, rows, lams, fields, a, n, on, lam0 = rows[0].lam ?? 0.55) {
+    const pts = Optics.grid(a, n);
+    return lams.map(l => {
+      const Sl = atWavelength(S, rows, l, lam0);
+      return fields.map(f => {
+        const xy = pts.map(([x, y]) => on([start(x, y, f, S.beam), ...trace(Sl, x, y, f)])).filter(Boolean);
+        return xy.length > 1 ? { ...spot(xy), n: xy.length } : null;
+      });
+    });
+  }
+
   Object.assign(Optics, {
+    spotsVsLam,
     rayAccess,
     partsFrom,
     spot,
@@ -638,6 +672,8 @@
     conjugates,
     axisFrames,
     nAt,
+    sellN,
+    nLam,
     dispersive,
     atWavelength,
     LINES: { F: LF, d: LD, C: LC },

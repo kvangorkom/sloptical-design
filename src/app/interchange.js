@@ -5,10 +5,16 @@
  *  (OpticStudio's Cross-Section plane), 'xz' or '3d'. The dialog's Plane menu and Keep dummy surfaces box import the same
  *  file again. */
 let zin = null; // the last import: {txt, name}, for re-importing
+/** Glass catalogues (.agf) the user has loaded for imports: { files: [{ name, n }], glasses: by name (Optics.parseAGF) },
+ *  kept in this browser only ('optic_agf'), never with the tool. */
+let agf = { files: [], glasses: {} };
+try {
+  agf = JSON.parse(localStorage.getItem('optic_agf')) ?? agf;
+} catch {}
 function importZmx(txt, name, plane = 'auto', flip = {}) {
   let im;
   try {
-    im = Optics.fromZemax(txt, { plane, keepDummies: $('zinDummy').checked });
+    im = Optics.fromZemax(txt, { plane, keepDummies: $('zinDummy').checked, glasses: agf.glasses });
   } catch (err) {
     return toast(`${name}: ${err.message ?? 'not a sequential Zemax file'}`);
   }
@@ -50,7 +56,8 @@ function importZmx(txt, name, plane = 'auto', flip = {}) {
     hint +
     `<p>The pupil is at the entrance pupil, ${nf(Math.abs(P.t))} mm ${P.t >= 0 ? 'before' : 'after'} the first surface, semi-diameter ${nf(P.ap)} mm; ` +
     `${P.R ? `the beam comes from the object point ${nf(-P.R)} mm before it` : 'the beam is collimated'}. Fields ${im.fields.map(fl).join(', ')}, λ ${(im.lambdas ?? [im.lambda]).join(', ')} µm.</p>` +
-    `<p>Solves and round apertures are not imported (rectangular ones are); glasses are modelled by their index and Abbe number at the d line.</p>` +
+    `<p>Solves and round apertures are not imported (rectangular ones are). Catalogue glasses and crystals disperse by their Sellmeier terms (this tool's own, or a catalogue you load); others by their index and Abbe number.</p>` +
+    missingNote(im) +
     ((im.configs?.rows ?? im.rows).some(r => r.lines)
       ? `<p>The optics are placed as the file has them, described along the ray of the reference wavelength (the first, ${im.lambda} µm${im.configs ? ', each configuration its own' : ''}), which the grating diffracts: changing that wavelength moves the optics after the grating.</p>`
       : '') +
@@ -63,9 +70,56 @@ $('zmxFile').onchange = async e => {
   if (!f) return;
   importZmx(Optics.decodeText(new Uint8Array(await f.arrayBuffer())), f.name);
 };
-$('zinPlane').onchange = $('zinDummy').onchange = () =>
+const reimport = () =>
   zin &&
   importZmx(zin.txt, zin.name, $('zinPlane').value, { lr: $('zinLR').checked, ud: $('zinUD').checked });
+$('zinPlane').onchange = $('zinDummy').onchange = reimport;
+/** The import window's note on glasses: those the file names that this tool doesn't have (approximated: the warnings
+ *  say how), the catalogues it names, and a button to load the catalogue that has them; the catalogues loaded. */
+function missingNote(im) {
+  const esc = t => String(t).replace(/[&<]/g, c => (c === '&' ? '&amp;' : '&lt;'));
+  const cats = im.catalogues?.length ? ` (the file's catalogues: ${im.catalogues.map(esc).join(', ')})` : '';
+  const have = agf.files.length
+    ? `Catalogues loaded: ${agf.files.map(f => `${esc(f.name)} (${f.n})`).join(', ')}. <button type="button" id="zinAgfForget">Forget them</button>`
+    : '';
+  if (!im.missing?.length) return have && `<p>${have}</p>`;
+  return (
+    `<p><b>Glasses this tool doesn't have:</b> ${im.missing.map(esc).join(', ')}${cats}; approximated as noted below. ` +
+    `To trace them as the file does, load the OpticStudio catalogue (.agf) that has them: ` +
+    `<button type="button" id="zinAgf">Load a catalogue…</button>${have && `<br />${have}`}</p>`
+  );
+}
+$('zinBody').onclick = e => {
+  if (e.target.id === 'zinAgf') $('agfFile').click();
+  else if (e.target.id === 'zinAgfForget') {
+    agf = { files: [], glasses: {} };
+    saveAgf();
+    reimport();
+  }
+};
+function saveAgf() {
+  try {
+    if (agf.files.length) localStorage.setItem('optic_agf', JSON.stringify(agf));
+    else localStorage.removeItem('optic_agf');
+  } catch {}
+}
+/** Load .agf catalogues (their glasses before those loaded earlier) and import the file again with them. */
+$('agfFile').onchange = async e => {
+  const fs = [...e.target.files];
+  e.target.value = '';
+  for (const f of fs) {
+    const G = Optics.parseAGF(Optics.decodeText(new Uint8Array(await f.arrayBuffer())));
+    const n = Object.keys(G).length;
+    if (!n) {
+      toast(`${f.name}: no glasses in it (not an .agf catalogue?)`);
+      continue;
+    }
+    agf.glasses = { ...agf.glasses, ...G };
+    agf.files = [...agf.files.filter(x => x.name !== f.name), { name: f.name, n }];
+  }
+  saveAgf();
+  reimport();
+};
 /** Flip the imported layout's drawing (one undo step each); the view is fitted again. */
 $('zinLR').onchange = $('zinUD').onchange = () => {
   commit();
@@ -89,6 +143,9 @@ function equatorNote(what) {
     ? ` · ${ix.map(label).join(', ')}: beam past the equator, which ${what} can’t trace the same`
     : '';
 }
+/** A design with crystals: what the export leaves out. */
+const crystalNote = (rows = sys.rows) =>
+  Optics.crystals(rows) ? ' · crystals written as isotropic glass of their nₑ (no birefringence)' : '';
 /** The file name's stem, and (with configurations) the active configuration's letter and name after it. */
 const cleanName = t => t.replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '');
 const exportBase = () => cleanName(file.name.replace(/\.json$/, ''));
@@ -108,7 +165,7 @@ function exportPy(lib) {
   }
   const name = `${exportStem()}_${lib}.py`;
   download(name, new Blob([txt], { type: 'text/x-python' }));
-  const note = equatorNote(lib);
+  const note = equatorNote(lib) + crystalNote();
   const which = sys.configs ? ` (configuration ${cfgLetter(sys.configs.active)}, the active one)` : '';
   navigator.clipboard?.writeText(txt).then(
     () => toast(`Exported ${name}${which} (also on the clipboard)${note}`),
@@ -119,8 +176,9 @@ function exportPy(lib) {
  *  saved configuration). Also on the clipboard. */
 function exportZmx() {
   const opts = { fields: sys.fields, lambda: sys.lambda, lambdas: sys.lambdas };
-  const note = equatorNote('OpticStudio');
+  let note = equatorNote('OpticStudio');
   if (sys.configs) {
+    note += crystalNote(sys.configs.rows);
     const C = sys.configs;
     let out;
     try {
@@ -142,6 +200,7 @@ function exportZmx() {
       `Exported ${name}: the ${C.list.length} configurations in its multi-configuration editor${warn}${note}`,
     );
   }
+  note += crystalNote();
   const txt = Optics.zemax(sys.rows, { ...opts, name: exportStem() });
   download(file.name.replace(/\.json$/, '') + '.zmx', new Blob([txt], { type: 'text/plain' }));
   navigator.clipboard?.writeText(txt).then(

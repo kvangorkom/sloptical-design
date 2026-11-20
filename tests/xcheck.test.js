@@ -476,9 +476,11 @@ describe('gratings against optiland', { skip: recent }, () => {
 });
 
 // Birefringence: optiland has no birefringent surfaces, but its catalogue has crystals' ordinary and extraordinary
-// indices as separate materials, which is how this tool traces them (the index by the surface's mode). A Wollaston prism
-// read from a .zmx (Birefringent In / Out surfaces, each polarisation a configuration) is compared with the same planes
-// in optiland made of those materials (its rx is OpticStudio's tilt about x, as the optiland export writes it).
+// indices as separate materials. A Wollaston prism read from a .zmx (Birefringent In / Out surfaces, each polarisation a
+// configuration) is compared with the same planes in optiland made of those materials (its rx is OpticStudio's tilt
+// about x, as the optiland export writes it): in a collimated beam along the axis every wave normal in the
+// extraordinary wedge is across its crystal axis, where its index is the principal one, so they agree exactly. In a
+// converging beam they don't (the next describe).
 describe('birefringent crystals against optiland', { skip: recent }, () => {
   const lam = 0.25;
   const far = 0.2;
@@ -559,3 +561,109 @@ describe('birefringent crystals against optiland', { skip: recent }, () => {
     }),
   );
 });
+
+// The extraordinary ray in a converging beam, against an independent tracer (tests/xcheck/ref.py 'uniaxial': numpy, the
+// wave vector from the plane-wave equation's determinant, the ray from the Poynting vector), and against optiland where
+// an isotropic glass is exact: the fan whose wave normals stay across the crystal axis.
+describe(
+  'the extraordinary ray against an independent tracer, and optiland',
+  { skip: !have.numpy && 'no python3/numpy' },
+  () => {
+    const zmx = (head, surfs) =>
+      [...head, ...surfs.flatMap((s, i) => [`SURF ${i}`, ...s.map(l => '  ' + l)])].join('\r\n');
+    const glass = 'GLAS MGF2 0 0 1.5 40';
+    /** A Wollaston prism, MgF2 wedges at 35°, axes y then x: the first ordinary, the second extraordinary, behind a lens
+     *  (lens: true) or in a beam converging from the pupil. */
+    const wollaston = lens =>
+      zmx(
+        ['ENPD 8', 'FTYP 0 0 1 1', 'YFLN 0', 'WAVM 1 0.55 1', 'PWAV 1'],
+        [
+          ['DISZ INFINITY'],
+          ['STOP', 'DISZ 5'],
+          ...(lens
+            ? [
+                ['COMM L1', 'CURV 0.02', 'GLAS ___BLANK 1 0 1.5168 64.17', 'DISZ 3'],
+                ['COMM L2', 'CURV -0.02', 'DISZ 10'],
+              ]
+            : []),
+          ['COMM W1', 'TYPE BIRE__IN', 'PARM 3 1', glass, 'DISZ 5'],
+          ['TYPE COORDBRK', 'PARM 3 35', 'DISZ 0'],
+          ['COMM W1 out', 'TYPE BIRE_OUT', glass, 'DISZ 0'],
+          ['COMM W2', 'TYPE BIRE__IN', 'PARM 1 1', 'PARM 2 1', glass, 'DISZ 0'],
+          ['TYPE COORDBRK', 'PARM 3 -35', 'DISZ 5'],
+          ['COMM W2 out', 'TYPE BIRE_OUT', 'DISZ 30'],
+          ['COMM Image'],
+        ],
+      );
+    const read = lens =>
+      O.fromZemax(wollaston(lens)).rows.map((r, i) => (i ? { ...DEF, ...r } : { R: 0, ...r }));
+
+    test('rays and paths through the prism in a converging beam: as the independent tracer finds them', () => {
+      const rows = read(false);
+      rows[0].R = 40; // (converging, f/2.5)
+      const S = O.build(rows);
+      assert.ok(
+        S.some(s => s.xOut),
+        'an extraordinary wedge',
+      );
+      const pts = O.grid(rows[0].ap, 7);
+      const surfaces = S.map(s => ({
+        V: s.V,
+        N: s.ez,
+        medium: s.xOut ? { no: s.xOut.no, ne: s.xOut.ne, axis: s.xOut.ax } : { n: s.nOut },
+      }));
+      const rays = pts.map(([x, y]) => O.start(x, y, 0, S.beam));
+      const [ref] = python([{ op: 'uniaxial', surfaces, rays: rays.map(r => ({ p: r.p, u: r.u })) }]);
+      let worst = 0;
+      pts.forEach(([x, y], i) => {
+        const ours = O.trace(S, x, y, 0);
+        assert.equal(ours.length, S.length);
+        ours.forEach((r, j) => {
+          const q = ref[i][j];
+          worst = Math.max(worst, Math.hypot(...r.p.map((v, k) => v - q.p[k])));
+          near(r.L - rays[i].L, q.L, 1e-9, `ray ${i}, surface ${j + 1}: path`);
+        });
+      });
+      assert.ok(worst < 1e-9, `hits differ by ${worst} mm`);
+    });
+
+    test(
+      'behind a lens, the fan across the crystal axis lands where optiland’s (isotropic nₑ) does; the other fan not',
+      {
+        skip: recent,
+      },
+      () => {
+        const rows = read(true);
+        const S = O.build(rows);
+        const file = path.join(TMP, 'wollaston_e.py');
+        fs.writeFileSync(file, O.toPython(rows, 'optiland', { fields: [0], lambda: 0.55 }));
+        const yfan = O.fan(1, 9); // (normalised: x = 0)
+        const xfan = yfan.map(([x, y]) => [y, x]);
+        const [ry, rx] = python([
+          { op: 'optiland', script: file, pupil: yfan, fields: [0], wfe: false },
+          { op: 'optiland', script: file, pupil: xfan, fields: [0], wfe: false },
+        ]);
+        const a = rows[0].ap;
+        compareHits(
+          hits(
+            S,
+            yfan.map(([x, y]) => [x * a, y * a]),
+            0,
+          ),
+          ry.hits[0],
+          30,
+          'y fan',
+        );
+        const d = hits(
+          S,
+          xfan.map(([x, y]) => [x * a, y * a]),
+          0,
+        ).map((p, i) => Math.hypot(...p.map((v, k) => v - rx.hits[0][i][k])));
+        assert.ok(
+          Math.max(...d) > 1e-3,
+          `x fan: the crystal's anisotropy moves it (by ${Math.max(...d)} mm)`,
+        );
+      },
+    );
+  },
+);

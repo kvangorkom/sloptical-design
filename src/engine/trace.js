@@ -98,16 +98,63 @@
     return NaN;
   }
 
+  /** The wave going on into an isotropic medium of index n2 with tangential wave vector t, onward along unit normal m:
+   *  {k, u}, or null past the critical angle. */
+  function isoWave(t, m, n2) {
+    const w = n2 * n2 - dot(t, t);
+    if (w < 0) return null;
+    const k = add(t, m, Math.sqrt(w));
+    return { k, u: k.map(v => v / n2) };
+  }
+  /** The extraordinary wave going on into a uniaxial crystal (axis a, unit; ordinary index no, extraordinary ne) with
+   *  tangential wave vector t, onward along unit normal m. Its wave vector k = t + q m lies on the index ellipsoid
+   *  k⊥²/ne² + k∥²/no² = 1 (k∥ along the axis, k⊥ across it): a wave along the axis sees no, one across it ne, so a
+   *  converging beam's fans see different indices. Of the two roots the one whose energy goes on (the larger q). The ray
+   *  (the energy) runs along the ellipsoid's normal, k⊥/ne² + k∥/no², off the wave normal by the walk-off. {k, u}, or
+   *  null (evanescent). */
+  function eWave(t, m, a, no, ne) {
+    const α = 1 / (ne * ne);
+    const β = 1 / (no * no) - α;
+    const A = dot(t, a);
+    const B = dot(m, a);
+    const qa = α + β * B * B;
+    const qb = β * A * B;
+    const disc = qb * qb - qa * (α * dot(t, t) + β * A * A - 1);
+    if (disc < 0) return null;
+    const k = add(t, m, (-qb + Math.sqrt(disc)) / qa);
+    return {
+      k,
+      u: unit(
+        add(
+          k.map(v => α * v),
+          a,
+          β * dot(k, a),
+        ),
+      ),
+    };
+  }
+
+  /** A point L in surface s's local frame as a ray's loc on it (see hit): x, y about the segment centre. */
+  const locL = (s, L) =>
+    s.seg ? [L[0], (L[1] - s.d) * s.tg[1] + (L[2] - s.zM) * s.tg[2]] : [L[0], L[1] - s.d];
+  /** … and world point p: where it lies on s as a hit there would report it (a point off the surface: the same reckoning,
+   *  from its local coordinates). So another configuration's light can be placed on this one's surface. */
+  const locOn = (s, p) => locL(s, toL(s, add(p, s.V, -1)));
+
   /** Trace ray {p,u,n,L} through surface s. Returns {p,u,n,L,loc:[x,y],ci} or null. L is optical path length; loc is
    *  the hit point relative to the segment centre (across the parent's axis, or with oa 'angle' along its tangent plane);
    *  ci is the cosine of the angle of incidence. A line can meet the parent twice: the meeting counts where the ray crosses
    *  it the way the axis ray does at the segment centre (from the same side, s.side), so a segment may sit anywhere on the
    *  parent and be met from any direction (tilts through 90° and beyond). Without a side, the meeting nearer the centre.
    *  back: the light is on its way back (a double pass; see traceBack): it enters a refracting surface from the far side,
-   *  into the index before it, and meets a mirror from the same side as before. */
-  function hit(s, { p, u, n, L: opl = 0 }, back = false) {
+   *  into the index before it, and meets a mirror from the same side as before.
+   *  In a uniaxial crystal as its extraordinary ray (see eWave) a ray also carries k, its wave vector (world, |k| the index
+   *  its wave normal sees): u is then the ray's own direction (the energy's, off the wave normal), and its path is k·Δp. */
+  function hit(s, { p, u, n, L: opl = 0, k: kw }, back = false) {
     const P = toL(s, add(p, s.V, -1));
     const D = toL(s, u);
+    const kIn = kw && toL(s, kw);
+    const nr = kIn ? dot(kIn, D) : n; // (the path per mm along the ray)
     const { c } = s;
     const K = 1 + s.k;
     const M = [0, s.d, s.zM];
@@ -118,10 +165,10 @@
     const free = s.A || s.tor; // (not a conic alone)
     if (free && !isFinite((τ = onAsphere(s, P, D, τ)))) return null;
     const L = add(P, D, τ);
-    const loc = s.seg ? [L[0], (L[1] - s.d) * s.tg[1] + (L[2] - s.zM) * s.tg[2]] : [L[0], L[1] - s.d];
+    const loc = locL(s, L);
     const out = s.apX > 0 ? Math.abs(loc[0]) > s.apX || Math.abs(loc[1]) > s.ap : Math.hypot(...loc) > s.ap;
     if ((s.ap > 0 && out) || !isFinite(L[2])) return null;
-    if (s.para) return lens(s, L, D, n, opl + n * τ, loc, back);
+    if (s.para) return lens(s, L, D, n, opl + nr * τ, loc, back);
     let N = unit(free ? [...slopeXY(s, L[0], L[1]), -1] : [c * L[0], c * L[1], c * K * L[2] - 1]);
     let cos = -dot(D, N);
     if (cos < 0) {
@@ -132,16 +179,31 @@
     if (s.gk) {
       // a grating: the part of n·D + g·ŷ along the surface is kept; the rest follows from the index (none: evanescent)
       const g = s.gk * s.lam;
-      const a = add(
-        D.map(v => n * v),
-        s.ge,
-        g,
-      );
+      const a = add(kIn ?? D.map(v => n * v), s.ge, g);
       const at = add(a, N, -dot(a, N));
       const w = n2 * n2 - dot(at, at);
       if (w < 0) return null;
       const u = unit(toW(s, add(at, N, (s.mirror ? 1 : -1) * Math.sqrt(w))));
-      return { p: add(s.V, toW(s, L)), u, n: n2, L: opl + n * τ + g * dot(s.ge, L), loc, ci: cos }; // (the path the grooves add)
+      return { p: add(s.V, toW(s, L)), u, n: n2, L: opl + nr * τ + g * dot(s.ge, L), loc, ci: cos }; // (the path the grooves add)
+    }
+    const into = s.mirror || back ? s.xIn : s.xOut; // the crystal the light goes on in, if any (a mirror: the one it is in)
+    if (kIn || into) {
+      // the part of the wave vector along the surface is kept; the rest follows from the medium it goes on in
+      const m = N.map(v => (s.mirror ? v : -v)); // (the way it goes on: into the surface, or back off a mirror)
+      const ki = kIn ?? D.map(v => n * v);
+      const t = add(ki, N, -dot(ki, N));
+      const w = into ? eWave(t, m, toL(s, into.ax), into.no, into.ne) : isoWave(t, m, n2);
+      if (!w) return null; // (TIR)
+      const k = w.k;
+      return {
+        p: add(s.V, toW(s, L)),
+        u: unit(toW(s, w.u)),
+        n: into ? Math.hypot(...k) : n2,
+        L: opl + nr * τ,
+        loc,
+        ci: cos,
+        ...(into && { k: toW(s, k) }),
+      };
     }
     const mu = n / n2;
     const g = 1 - mu * mu * (1 - cos * cos);
@@ -234,6 +296,7 @@
     let fy = [0, 1, 0]; // the incoming frame: fx, fy and the axis
     const lam = rows[0].lam ?? 0.55; // the primary wavelength (µm): what a grating diffracts the axis ray by
     const S = Object.assign([], { beam: rows[0].R || 0, ap: rows[0].ap || 1 }); // incoming beam ROC (for trace()) and pupil size
+    let x = null; // the crystal the light is in (see hit)
     for (const r of rows.slice(1)) {
       const P = add(ray.p, ray.u, t);
       const ey0 = [0, ray.u[2], -ray.u[1]];
@@ -306,6 +369,10 @@
         const az = ((r.groove || 0) * Math.PI) / 180;
         Object.assign(s, { gk: (r.order ?? 1) * r.lines * 1e-3, ge: [-Math.sin(az), Math.cos(az), 0], lam });
       }
+      // the crystal the light goes on in (a row with no and cax: as its extraordinary ray), world axis; a mirror keeps it
+      s.xIn = x;
+      if (!s.mirror) x = r.no && r.cax && !para ? { ax: unit(toW(s, r.cax)), no: r.no, ne: r.n } : null;
+      s.xOut = x;
       const Du = toL(s, ray.u);
       s.side = Math.sign(c * (yM * Du[1] + (1 + r.k) * zM * Du[2]) - Du[2]) || 0; // how the axis ray crosses the parent: sign of ∇F·u/2 at the centre
       if (seg) {
@@ -380,7 +447,14 @@
     if (!(Math.abs(r.u[2]) > 1e-12)) return out;
     const t = -r.p[2] / r.u[2];
     const p = add(r.p, r.u, t);
-    out.push({ p, u: r.u, n: r.n, L: r.L + r.n * t, loc: [p[0], p[1]], ci: Math.abs(r.u[2]) });
+    out.push({
+      p,
+      u: r.u,
+      n: r.n,
+      L: r.L + (r.k ? dot(r.k, r.u) : r.n) * t,
+      loc: [p[0], p[1]],
+      ci: Math.abs(r.u[2]),
+    });
     return out;
   }
   /** Ray from pupil point (px, py), field f, there and back in a double-pass system (S.dp): the states after each surface
@@ -421,6 +495,7 @@
   Object.assign(Optics, {
     is3D,
     hit,
+    locOn,
     build,
     start,
     trace,

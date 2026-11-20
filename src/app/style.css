@@ -253,6 +253,19 @@ main {
 .pop {
   z-index: 1000;
 }
+.plotTip {
+  /* a plot's hover readout (units.js plotHover) */
+  position: fixed;
+  z-index: 3000;
+  pointer-events: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 1px 5px;
+  font: 10px var(--mono);
+  color: var(--ink);
+  white-space: pre;
+}
 .pop.pinned {
   border-color: var(--accent);
   pointer-events: auto;
@@ -285,6 +298,9 @@ main {
 }
 .popF button[aria-pressed='true'] {
   opacity: 1;
+}
+.popF button:disabled {
+  opacity: 0.2;
 }
 .popF i {
   display: inline-block;
@@ -1339,7 +1355,8 @@ td.foc button.off {
 #drawM svg {
   display: block;
 }
-.popE {
+.popE,
+.popL {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
@@ -1348,12 +1365,18 @@ td.foc button.off {
   margin: -2px 0 6px;
 }
 .popE select,
-.popE input {
+.popE input,
+.popL select,
+.popL input {
   font-size: 11px;
   padding: 1px 3px;
 }
-.popE input {
+.popE input,
+.popL input {
   width: 6ch;
+}
+.popL {
+  margin: 2px 0 4px;
 }
 #helpDlg {
   width: min(760px, calc(100vw - 32px));
@@ -1584,4 +1607,18 @@ body.viewer
     hr:first-of-type
   ) {
   display: none !important;
+}
+tbody tr.sel {
+  background: var(--sel);
+}
+tbody tr.sel td.idx {
+  color: var(--panel);
+  background: var(--accent);
+  font-weight: 600;
+}
+tbody tr[draggable] td.idx {
+  cursor: grabbing;
+}
+tbody tr.drop td {
+  box-shadow: inset 0 -2px 0 var(--accent);
 }

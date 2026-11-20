@@ -34,12 +34,14 @@ function mixColor(c, h, t) {
       .join('')
   );
 }
-/** Layouts of the configurations (by index), traced once per update and only when asked for. */
+/** Layouts of the configurations (by index), traced once per update and only when asked for. own: traced with its own
+ *  fields even where it has a different number of them (a popup's plots; the drawing keeps the active's, field for field). */
 let cfgLayouts = null;
-function layoutFor(k) {
+function layoutFor(k, own) {
   cfgLayouts ??= new Map();
-  if (!cfgLayouts.has(k)) cfgLayouts.set(k, layoutOf(Optics.solvedConfig(sys, k)));
-  return cfgLayouts.get(k);
+  const key = own ? k + '+' : k;
+  if (!cfgLayouts.has(key)) cfgLayouts.set(key, layoutOf(Optics.solvedConfig(sys, k), own));
+  return cfgLayouts.get(key);
 }
 const EYE =
   '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
