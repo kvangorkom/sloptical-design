@@ -243,7 +243,9 @@ require('readline').createInterface({ input: process.stdin }).on('line', l => {
   const [op, ...a] = JSON.parse(l);
   const out = op === 'plane'
     ? each(a[3], a[4], (x, y) => A.plane(a[0], a[1], a[2], x, y, a[5]))
-    : each(a[1], a[2], (x, y) => A.trace(a[0], x, y, a[3], a[4]));
+    : op === 'spots'
+      ? A.spots(...a)
+      : each(a[1], a[2], (x, y) => A.trace(a[0], x, y, a[3], a[4]));
   process.stdout.write(JSON.stringify(out ?? null) + '\\n');
 });`;
 const BRIDGE = `
@@ -258,6 +260,9 @@ class Ctx(dict):
         return self._ask("plane", seg, s, field, px, py, wavelength_um)
     def trace(self, field, px, py, wavelength_um=None, surface=None):
         return self._ask("trace", field, px, py, wavelength_um, surface)
+    def spots(self, seg, s, lams, fields, rays=31, surface=None, fwhm=(), diffraction=False, dispersion=False):
+        return self._ask("spots", seg, s, list(lams), list(fields), rays, surface,
+                         {"fwhm": list(fwhm), "diff": diffraction, "disp": dispersion})
 def ctx_for(rows, ctx):
     c = Ctx(ctx)
     c._p = subprocess.Popen(["node", "-e", sys.argv[2], sys.argv[3], json.dumps(rows)], stdin=subprocess.PIPE,
@@ -315,7 +320,8 @@ base = {"fields": [0], "field_unit": "deg", "wavelength_um": 0.5, "wavelengths_u
 out = []
 for d, kind, params in ((0, "surface", {}), (0, "beam", {"lmin": 0.4, "lmax": 0.6, "samples": 5}),
                         (2, "beam", {"diffraction": False}), (2, "beam", {"diffraction": False, "width": "Gaussian (2.355 × RMS)"}),
-                        (0, "beam", {"diffraction": False}), (0, "beam", {})):
+                        (0, "beam", {"diffraction": False}), (0, "beam", {}),
+                        (0, "surface", {"show": "spectral resolution Δλ"})):
     rows = json.loads(sys.argv[4])[str(d)]
     tgt = {"kind": kind, "surface": 2 if kind == "surface" else None, "segment": 2, "s": ${f} + d}
     c = ctx_for(rows, {**base, "target": tgt, "params": params})
@@ -338,7 +344,7 @@ print(json.dumps(out))`;
       { encoding: 'utf8' },
     );
     assert.equal(r.status, 0, r.stderr);
-    const [surface, beam, defocus, rms, perfect, same, before] = JSON.parse(r.stdout);
+    const [surface, beam, defocus, rms, perfect, same, dl, before] = JSON.parse(r.stdout);
     const cosA = Math.cos(Math.PI / 18);
     const sinB = 0.3 - Math.sin(Math.PI / 18);
     const cosB = Math.sqrt(1 - sinB ** 2);
@@ -359,8 +365,20 @@ print(json.dumps(out))`;
     const d = 2;
     const rho = ((a * cosB) / cosA) * (d / f);
     const D = ((f + (d * (f - 100)) / f) * G * 1e-3) / cosB; // mm/µm
-    near(defocus.values['R at the primary wavelength'], (0.5 * D) / (Math.sqrt(3) * rho), 0.015 * ((0.5 * D) / (Math.sqrt(3) * rho)));
-    near(rms.values['R at the primary wavelength'], (0.5 * D) / (2.3548 * (rho / 2)), 5e-3 * ((0.5 * D) / (1.1774 * rho)));
+    near(
+      defocus.values['R at the primary wavelength'],
+      (0.5 * D) / (Math.sqrt(3) * rho),
+      0.015 * ((0.5 * D) / (Math.sqrt(3) * rho)),
+    );
+    near(
+      rms.values['R at the primary wavelength'],
+      (0.5 * D) / (2.3548 * (rho / 2)),
+      5e-3 * ((0.5 * D) / (1.1774 * rho)),
+    );
+    // or Δλ = λ/R itself (pm), from the same measures
+    assert.equal(dl.ylabel, 'Δλ (pm)');
+    dl.series[0].y.forEach((y, k) => near(y, (dl.series[0].x[k] * 1e6) / surface.series[0].y[k], 1e-9 * y));
+    near(dl.values['Δλ at the primary wavelength (pm)'], 0.5e6 / Rd, 2e-3 * (0.5e6 / Rd));
     // perfect and geometric only: no width to measure
     assert.equal(perfect.series, undefined);
     assert.match(perfect.notes[0], /^A perfect image has no geometric width/);

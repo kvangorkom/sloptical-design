@@ -1378,6 +1378,14 @@ td.foc button.off {
 .popL {
   margin: 2px 0 4px;
 }
+.popL input[type='checkbox'] {
+  width: auto;
+  margin: 0 2px 0 0;
+  vertical-align: -2px;
+}
+.popL label[hidden] {
+  display: none;
+}
 #helpDlg {
   width: min(760px, calc(100vw - 32px));
 }

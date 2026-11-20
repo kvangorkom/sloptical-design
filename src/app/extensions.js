@@ -3,7 +3,7 @@
 // of the engine runs there too), but it can't reach this page, what the page stores, or the desktop app's files. A script
 // defines NAME, run(ctx) and optionally DESCRIPTION, TARGETS ('beam', 'surface', or 'export') and PARAMS (settings shown
 // with it); run gets the context (a dict: system, surfaces, target plane, the rays there per field, settings; plus
-// ctx.trace() and ctx.plane() to trace any ray) and returns a plot (see plotSpec), or for an export {filename, text, notes}
+// ctx.trace() and ctx.plane() to trace any ray, ctx.spots() for the app's own spot measures) and returns a plot (see plotSpec), or for an export {filename, text, notes}
 // (see exportDialog). Results arrive asynchronously; each place that shows one keeps its latest.
 // Scripts are kept in this browser (localStorage) with their settings; see extensions/README.md for the interface.
 /** Pyodide's full distribution: its own files and every package's wheel. (Not the npm package, which has only the core:
@@ -26,7 +26,7 @@ const PYBOOT = [
   '    """The popup\'s context: a dict of data plus ray-trace helpers (see extensions/README.md in Sloptical Design)."""',
   '    def trace(self, field, px, py, wavelength_um=None, surface=None):',
   '        """States of the ray from pupil point (px, py) of the field, at the start and after each surface reached: dicts p, u',
-  '        (world), n, L, loc (the hit in that surface\'s own x, y). With surface, only the state after it (None if lost).',
+  "        (world), n, L, loc (the hit in that surface's own x, y). With surface, only the state after it (None if lost).",
   '        wavelength_um: another wavelength, through the same optics. px, py may be sequences: a list back, one per ray."""',
   '        return json.loads(self._js.trace(_f(field), *_pp(px, py), wavelength_um, surface))',
   '    def plane(self, segment, s, field, px, py, wavelength_um=None):',
@@ -34,6 +34,15 @@ const PYBOOT = [
   '        perpendicular to the axis: x, y (mm from the axis point), dx, dy, dz (direction cosines there), index, L. None if lost.',
   '        wavelength_um: another wavelength, through the same optics. px, py may be sequences: a list back, one per ray."""',
   '        return json.loads(self._js.plane(segment, s, _f(field), *_pp(px, py), wavelength_um))',
+  '    def spots(self, segment, s, wavelengths_um, fields, rays=31, surface=None, fwhm=(), diffraction=False, dispersion=False):',
+  '        """The app\'s own spot measures (its Spot tab\'s size against wavelength): per wavelength, per field, the pupil',
+  '        grid `rays` across traced to the plane (with surface: on that surface, in its own x, y): a dict cx, cy, rms, rx, ry,',
+  '        n; with dispersion also D (mm/µm), e (its direction) and re (the RMS along e); fwhm: which of "x", "y", "e", "r" to',
+  '        measure from the profile (fw), with diffraction also wd (diffraction alone), fg (without it) and na. None where',
+  '        fewer than 2 rays get there."""',
+  '        o = {"fwhm": list(fwhm), "diff": bool(diffraction), "disp": bool(dispersion)}',
+  '        return json.loads(self._js.spots(segment, s, json.dumps(_clean(list(wavelengths_um))),',
+  '                                         json.dumps(_clean(list(fields))), int(rays), surface, json.dumps(o)))',
   'def _f(field): return json.dumps(_clean(field)) if hasattr(field, "__len__") else field',
   'def _pp(px, py):',
   '    if hasattr(px, "__len__"): return json.dumps(_clean(px)), json.dumps(_clean(py))',
@@ -56,7 +65,7 @@ function pyWorker() {
   let ready;
   const spaces = new Map(); // script id → its namespace
   let lay = { key: null };
-  /** ctx.trace and ctx.plane, on the design's own surfaces (Optics.rayAccess: the same engine as the page's), kept while the
+  /** ctx.trace, ctx.plane and ctx.spots, on the design's own surfaces (Optics.rayAccess: the same engine as the page's), kept while the
    *  rows stay the same. From Python: a field as JSON (a pair [x, y]), and px, py either numbers or JSON lists (a batch: a
    *  list back, one per ray). */
   const helpers = rows => {
@@ -71,6 +80,7 @@ function pyWorker() {
     return {
       trace: (f, px, py_, l, i) => each(px, py_, (x, y) => A.trace(arg(f), x, y, l, i)),
       plane: (j, s, f, px, py_, l) => each(px, py_, (x, y) => A.plane(j, s, arg(f), x, y, l)),
+      spots: (j, s, L, F, n, i, o) => JSON.stringify(A.spots(j, s, arg(L), arg(F), n, i ?? null, arg(o))),
     };
   };
   async function init({ engine, base, sri, boot }) {

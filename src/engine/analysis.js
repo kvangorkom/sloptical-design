@@ -602,6 +602,26 @@
     const state = q => q && { p: q.p, u: q.u, n: q.n, L: q.L, loc: q.loc ?? null };
     return {
       S,
+      /** spots(j, s, lams, fields, n, i?, opt?): spotsVsLam's spots on the plane s mm along segment j (as plane()), or with
+       *  i on surface i itself (its own x, y), for the pupil grid n across; with directions, so opt.diff can be had. */
+      spots: (j, s, lams, fields, n, i = null, opt = {}) => {
+        const u = AX[j].u;
+        const Q = add(AX[j].p, u, s);
+        const F = axesAcross(u);
+        const nd = (q, d) => [...d.map(v => v * Math.abs(q.n))];
+        const on =
+          i == null
+            ? r => {
+                if (!(r.length > j)) return null;
+                const [q] = toPlane([r[j]], Q, u, F);
+                return [...q.xy, ...nd(q, acrossAxes(q.u, u, F))];
+              }
+            : r => {
+                const h = r[i + 1];
+                return h?.loc ? [h.loc[0], h.loc[1], ...nd(h, toL(S[i], h.u).slice(0, 2))] : null;
+              };
+        return spotsVsLam(S, rows, lams, fields, rows[0].ap, n, on, lam0, opt);
+      },
       trace: (f, px, py, l, i) => {
         const r = ray(f, px, py, l);
         return i == null ? r.map(state) : (state(r[i + 1]) ?? null);
@@ -614,11 +634,7 @@
           [1, 0, 0],
           [0, u[2], -u[1]],
         ];
-        const [q] = toPlane(
-          [r[j]],
-          add(AX[j].p, u, s),
-          u,
-        );
+        const [q] = toPlane([r[j]], add(AX[j].p, u, s), u);
         return {
           x: q.xy[0],
           y: q.xy[1],
@@ -632,23 +648,192 @@
     };
   }
 
+  /** A vector v (a ray's direction, say) in the x, y axes of the plane across u, as toPlane measures positions there. */
+  const acrossAxes = (v, u, F = axesAcross(u)) =>
+    F ? [dot(v, F[0]), dot(v, F[1])] : [v[0], dot(v, [0, u[2], -u[1]])];
+
+  /** A Gaussian of σ sb (in bins) convolved with n values of a, at a[o + k·st] (k < n): in place. */
+  function smooth(a, o, n, st, sb) {
+    const m = Math.ceil(4 * sb);
+    const k = Array.from({ length: 2 * m + 1 }, (_, t) => Math.exp(-0.5 * ((t - m) / sb) ** 2));
+    const v = Array.from({ length: n }, (_, b) => a[o + b * st]);
+    for (let b = 0; b < n; b++) {
+      let s = 0;
+      for (let t = Math.max(0, b - m); t <= Math.min(n - 1, b + m); t++) s += v[t] * k[t - b + m];
+      a[o + b * st] = s;
+    }
+  }
+  const SIG = 2 * Math.sqrt(2 * Math.LN2); // FWHM / σ of a Gaussian
+  /** Kernel density bandwidth for evenly spread rays: two thirds of Silverman's rule (in d dimensions: σ n^(−1/(d+4)),
+   *  1.06 σ n^(−1/5) in one), σ the smaller of the spread and the interquartile range's (an outlier doesn't widen it). */
+  function bandwidth(u, d = 1) {
+    const m = u.reduce((a, v) => a + v, 0) / u.length;
+    const sd = Math.sqrt(u.reduce((a, v) => a + (v - m) ** 2, 0) / u.length);
+    const w = [...u].sort((a, b) => a - b);
+    const q = p => {
+      const x = p * (w.length - 1);
+      const i = Math.floor(x);
+      return w[i] + (x - i) * (w[Math.min(i + 1, w.length - 1)] - w[i]);
+    };
+    const s = Math.min(sd, (q(0.75) - q(0.25)) / 1.349) || sd;
+    return (d === 1 ? 0.6 : 2 / 3) * s * u.length ** (-1 / (d + 4));
+  }
+  /** Full width at half maximum of the profile of 1D positions u (equal weights; a line spread function) convolved with a
+   *  Gaussian of σ sk (mm): between its outermost half-maximum crossings, interpolated linearly. Binned at most 2000
+   *  across: a spread much wider than the kernel is resolved to 1/2000 of itself. 0 without a kernel. */
+  function fwhm1(u, sk) {
+    if (!(sk > 0)) return 0;
+    const lo = Math.min(...u) - 4 * sk;
+    const hi = Math.max(...u) + 4 * sk;
+    const h = Math.max((hi - lo) / 2000, sk / 16);
+    const nb = Math.ceil((hi - lo) / h) + 1;
+    const a = new Float64Array(nb);
+    for (const v of u) a[Math.min(nb - 1, Math.floor((v - lo) / h))]++;
+    smooth(a, 0, nb, 1, sk / h);
+    const half = Math.max(...a) / 2;
+    let i = 0;
+    let j = nb - 1;
+    while (a[i] < half) i++;
+    while (a[j] < half) j--;
+    const x = b => lo + (b + 0.5) * h;
+    const left = i === 0 ? x(i) : x(i - 1) + ((half - a[i - 1]) / (a[i] - a[i - 1])) * h;
+    const right = j === nb - 1 ? x(j) : x(j) + ((a[j] - half) / (a[j] - a[j + 1])) * h;
+    return right - left;
+  }
+  /** The FWHM of a spot (2D points) convolved with a Gaussian of σ sx, sy (mm) along x, y: the diameter of the circle as
+   *  large as the area where it is above half its peak (a round Gaussian's FWHM; an elliptical one's, the geometric mean of
+   *  its two). Binned at most 128 across each way. 0 without a kernel. */
+  function fwhm2(pts, sx, sy) {
+    if (!(sx > 0 && sy > 0)) return 0;
+    const ax = k => {
+      const s = k ? sy : sx;
+      const lo = Math.min(...pts.map(p => p[k])) - 4 * s;
+      const hi = Math.max(...pts.map(p => p[k])) + 4 * s;
+      const h = Math.max((hi - lo) / 128, s / 4);
+      return { lo, h, n: Math.ceil((hi - lo) / h) + 1, s };
+    };
+    const [X, Y] = [ax(0), ax(1)];
+    const a = new Float64Array(X.n * Y.n);
+    for (const p of pts)
+      a[
+        Math.min(Y.n - 1, Math.floor((p[1] - Y.lo) / Y.h)) * X.n +
+          Math.min(X.n - 1, Math.floor((p[0] - X.lo) / X.h))
+      ]++;
+    for (let r = 0; r < Y.n; r++) smooth(a, r * X.n, X.n, 1, X.s / X.h);
+    for (let c = 0; c < X.n; c++) smooth(a, c, Y.n, X.n, Y.s / Y.h);
+    let top = 0;
+    for (const v of a) if (v > top) top = v;
+    let m = 0;
+    for (const v of a) if (v >= top / 2) m++;
+    return 2 * Math.sqrt((m * X.h * Y.h) / Math.PI);
+  }
+  /** The diffraction-limited widths taken with the geometric ones: a uniformly filled round pupil's line spread function,
+   *  FWHM 0.5008 λ/NA (along one direction, NA the beam's along it), and its Airy core, FWHM 0.5145 λ/NA; each convolved
+   *  as the Gaussian of the same FWHM. (A perfect grating spectrograph then reaches R ≈ m N, the grating's own limit.) */
+  const DIFF_LINE = 0.5008;
+  const DIFF_SPOT = 0.5145;
+
   /** Spot sizes against wavelength: at each λ (µm) of lams, for each field, the pupil grid (radius a, n × n) traced through
    *  the same optics at that wavelength (atWavelength; the optics placed by lam0) and measured where `on` takes each ray
-   *  (its states, [start, ...after each surface], → a point [x, y], or null where it doesn't get there): spot() of the
-   *  points (centroid, RMS radius, RMS spreads in x and y) and how many there were, or null with fewer than two. */
-  function spotsVsLam(S, rows, lams, fields, a, n, on, lam0 = rows[0].lam ?? 0.55) {
+   *  (its states, [start, ...after each surface], → a point [x, y], or null where it doesn't get there; [x, y, dx, dy] to
+   *  give its optical direction cosines too, n times the direction's components along x and y, which diffraction needs):
+   *  spot() of the points (centroid, RMS radius, RMS spreads in x and y) and how many there were, or null with fewer than
+   *  two. Options:
+   *    disp: the linear dispersion D (mm/µm, [x, y]: how far the chief ray's point walks per µm, from λ ± 10⁻⁴ λ; the grid's
+   *      centroid where the chief ray is lost), its direction e and the RMS spread along it, re;
+   *    fwhm: the full widths at half maximum to measure from the spot's own profile (not from its RMS): 'x', 'y', 'e' (the
+   *      line spread function along x, y, the dispersion) and 'r' (the round spot's, fwhm2) → fw { x, y, e, r }. The rays'
+   *      scatter is smoothed by a kernel density estimate's bandwidth (rays evenly spread over the pupil: a uniformly
+   *      filled defocused line, FWHM √3 ρ, comes out about 1% wide);
+   *    diff: with diffraction (needs the directions): each profile also convolved with its diffraction-limited spread
+   *      (DIFF_LINE, DIFF_SPOT), for NA the beam's along that direction (half the spread of the optical direction cosines);
+   *      wd the diffraction widths alone, fg the 1D ones without diffraction. With directions, na: the NAs. */
+  function spotsVsLam(S, rows, lams, fields, a, n, on, lam0 = rows[0].lam ?? 0.55, opt = {}) {
     const pts = Optics.grid(a, n);
+    const ws = opt.fwhm ?? [];
+    const go = (Sl, f) =>
+      pts.map(([x, y]) => on([start(x, y, f, S.beam), ...trace(Sl, x, y, f)])).filter(Boolean);
     return lams.map(l => {
       const Sl = atWavelength(S, rows, l, lam0);
+      const Sd = opt.disp && [-1, 1].map(k => atWavelength(S, rows, l * (1 + k * 1e-4), lam0));
       return fields.map(f => {
-        const xy = pts.map(([x, y]) => on([start(x, y, f, S.beam), ...trace(Sl, x, y, f)])).filter(Boolean);
-        return xy.length > 1 ? { ...spot(xy), n: xy.length } : null;
+        const xy = go(Sl, f);
+        if (xy.length < 2) return null;
+        const sp = { ...spot(xy), n: xy.length };
+        let e = null;
+        if (opt.disp) {
+          const c = Sd.map(Sk => {
+            const p = on([start(0, 0, f, S.beam), ...trace(Sk, 0, 0, f)]);
+            if (p) return p;
+            const q = go(Sk, f);
+            return q.length && [spot(q).cx, spot(q).cy];
+          });
+          if (c.every(Boolean)) {
+            sp.D = [0, 1].map(k => (c[1][k] - c[0][k]) / (2e-4 * l));
+            const m = Math.hypot(...sp.D);
+            if (m > 1e-9) {
+              e = sp.D.map(v => v / m);
+              sp.e = e;
+              sp.re = Math.sqrt(
+                xy.reduce((s, p) => s + ((p[0] - sp.cx) * e[0] + (p[1] - sp.cy) * e[1]) ** 2, 0) / xy.length,
+              );
+            }
+          }
+        }
+        if (!ws.length) return sp;
+        const along = { x: [1, 0], y: [0, 1], e };
+        const dirs = xy.every(p => p.length > 3); // (the NAs: with directions; diffraction: asked for too)
+        const diff = opt.diff && dirs;
+        const naOf = v => {
+          const c = xy.map(p => p[2] * v[0] + p[3] * v[1]);
+          return (Math.max(...c) - Math.min(...c)) / 2;
+        };
+        const lmm = l * 1e-3;
+        sp.fw = {};
+        if (dirs) sp.na = {};
+        if (diff) [sp.wd, sp.fg] = [{}, {}];
+        for (const w of ws) {
+          if (w === 'r') {
+            const bx = bandwidth(
+              xy.map(p => p[0]),
+              2,
+            );
+            const by = bandwidth(
+              xy.map(p => p[1]),
+              2,
+            );
+            let [dx, dy] = [0, 0];
+            if (dirs) [sp.na.x, sp.na.y] = [naOf([1, 0]), naOf([0, 1])];
+            if (diff) {
+              [dx, dy] = [sp.na.x, sp.na.y].map(v => (v > 0 ? (DIFF_SPOT * lmm) / v : 0));
+              sp.wd.r = Math.sqrt(dx * dy);
+            }
+            sp.fw.r = fwhm2(xy, Math.hypot(bx, dx / SIG), Math.hypot(by, dy / SIG));
+            continue;
+          }
+          const v = along[w];
+          if (!v) continue;
+          const u = xy.map(p => p[0] * v[0] + p[1] * v[1]);
+          const bw = bandwidth(u);
+          let d = 0;
+          if (dirs) sp.na[w] = naOf(v);
+          if (diff) {
+            d = sp.na[w] > 0 ? (DIFF_LINE * lmm) / sp.na[w] : 0;
+            sp.wd[w] = d;
+            sp.fg[w] = fwhm1(u, bw);
+          }
+          sp.fw[w] = fwhm1(u, Math.hypot(bw, d / SIG));
+        }
+        return sp;
       });
     });
   }
 
   Object.assign(Optics, {
     spotsVsLam,
+    fwhm1,
+    fwhm2,
+    acrossAxes,
     rayAccess,
     partsFrom,
     spot,

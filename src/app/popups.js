@@ -715,15 +715,17 @@ function renderPop(p, sub) {
 
 /** Spot size against wavelength (the Spot tab of a pinned popup, beside the spots): each field's spot traced at n
  *  wavelengths from lo to hi through the same optics (Optics.spotsVsLam; blank: the design's range, ±5% about a lone
- *  wavelength), as the tab measures it: its RMS radius (or the FWHM, File ▸ Options), or its spread in x, in y, or both
- *  (y dashed). Fields as the field chips show them, and each configuration the configuration chips show, traced in its
+ *  wavelength), measured (m) by its RMS (as the tab measures it: or the FWHM of a Gaussian with that RMS, File ▸ Options)
+ *  or by its FWHM, from its own profile (with diffraction, optionally): its radius (a FWHM: the round spot's), its spread
+ *  in x, in y, or both (y dashed), or along the dispersion (where the chief ray walks with wavelength, each its own: the
+ *  line width a spectrograph's resolution is made of; the Resolving power extension takes the same). Fields as the field chips show them, and each configuration the configuration chips show, traced in its
  *  own rows and placed in the active one's frame (its surface, or the probe plane), in its hue when there are several.
  *  In the tab's units: lengths, or angles through the plate scale here (plateOf(fi, axis), mm per rad).
- *  Settings: p.sl ({ lo, hi, n, size }; new popups take the last used). The pupil grid is coarsened so a plot traces
+ *  Settings: p.sl ({ lo, hi, n, size, m, diff }; new popups take the last used). The pupil grid is coarsened so a plot traces
  *  ~30 000 rays at most, and each configuration's result is kept with its layout. After an edit the last plot stays up
  *  (marked as updating) and is traced again once edits pause (150 ms), so a drag isn't slowed by it. Returns the plot
  *  (plotSpec's). */
-const SL_SIZES = ['radius', 'x', 'y', 'x & y'];
+const SL_SIZES = ['radius', 'x', 'y', 'x & y', 'dispersion'];
 const slCache = new WeakMap(); // a layout's surfaces → Map(what was asked → spots)
 function spotLam(p, { surf, i, j, sAt, frame, C, shown, cfgT, LsU, vis, plateOf }) {
   const box = p.el.querySelector('.popL');
@@ -731,19 +733,24 @@ function spotLam(p, { surf, i, j, sAt, frame, C, shown, cfgT, LsU, vis, plateOf 
   try {
     saved = JSON.parse(pref('optic_spotlam') || '{}');
   } catch {}
-  const st = (p.sl ??= { lo: '', hi: '', n: 21, size: 'radius', ...saved });
+  const st = (p.sl ??= { lo: '', hi: '', n: 21, size: 'radius', m: 'RMS', diff: true, ...saved });
+  st.m ??= 'RMS'; // (settings saved before these were added)
+  st.diff ??= true;
   if (box.dataset.k !== 'sl') {
     box.dataset.k = 'sl';
     box.innerHTML =
       `<label title="The shortest wavelength (µm); blank: the design's">λ from <input data-s="lo" inputmode="decimal" placeholder="auto"></label>` +
       `<label title="The longest wavelength (µm); blank: the design's">to <input data-s="hi" inputmode="decimal" placeholder="auto"> µm</label>` +
       `<label title="How many wavelengths, evenly spaced">samples <input data-s="n" inputmode="numeric"></label>` +
-      `<label title="The spot's RMS radius (or FWHM, File ▸ Options), or its spread across x or y">size <select data-s="size">${SL_SIZES.map(o => `<option>${o}</option>`).join('')}</select></label>`;
+      `<label title="RMS: the spot's RMS (or the FWHM of a Gaussian with it, File ▸ Options). FWHM: the full width at half maximum of its own profile (the radius: the round spot's, the diameter of the area above half its peak)">by <select data-s="m"><option>RMS</option><option>FWHM</option></select></label>` +
+      `<label title="Its radius, or its spread across x, y, or along the dispersion (the direction the image walks with wavelength)">size <select data-s="size">${SL_SIZES.map(o => `<option>${o}</option>`).join('')}</select></label>` +
+      `<label class="slDiff" title="The FWHM with diffraction: each profile convolved with the diffraction-limited one for the beam's NA along it (as a Gaussian of 0.5008 λ/NA across a line, 0.5145 λ/NA for the round spot)"><input type="checkbox" data-s="diff"> diffraction</label>`;
     box.onchange = e => {
       const k = e.target.dataset.s;
       if (!k) return;
       const v = e.target.value.trim();
-      if (k === 'size') p.sl.size = v;
+      if (k === 'diff') p.sl.diff = e.target.checked;
+      else if (k === 'size' || k === 'm') p.sl[k] = v;
       else if (k === 'n') p.sl.n = Math.max(2, Math.min(201, Math.round(+v) || 21));
       else p.sl[k] = v && +v > 0 ? +v : '';
       pref('optic_spotlam', JSON.stringify(p.sl));
@@ -756,8 +763,11 @@ function spotLam(p, { surf, i, j, sAt, frame, C, shown, cfgT, LsU, vis, plateOf 
     };
   }
   box.querySelectorAll('[data-s]').forEach(el => {
-    if (document.activeElement !== el) el.value = st[el.dataset.s];
+    if (el.type === 'checkbox') el.checked = !!st[el.dataset.s];
+    else if (document.activeElement !== el) el.value = st[el.dataset.s];
   });
+  const FW = st.m === 'FWHM';
+  box.querySelector('.slDiff').hidden = !FW;
   // the wavelengths
   let [lo, hi] = [st.lo || Math.min(...LsU), st.hi || Math.max(...LsU)];
   if (!st.lo && !st.hi && hi - lo < 1e-9 * hi) [lo, hi] = [0.95 * lo, 1.05 * hi];
@@ -770,22 +780,33 @@ function spotLam(p, { surf, i, j, sAt, frame, C, shown, cfgT, LsU, vis, plateOf 
   const ng = Math.max(7, Math.min(sys.grid, Math.floor(Math.sqrt((30000 * 4) / Math.PI / (n * nF)))));
   const sOn = surf && S[i];
   const [pQ, pU] = frame.plane ?? [];
+  // what to measure (Optics.spotsVsLam's options): the dispersion for its own direction; FWHMs from the profile
+  const want = { x: ['x'], y: ['y'], 'x & y': ['x', 'y'], dispersion: ['e'] }[st.size] ?? ['r'];
+  const opt = { disp: st.size === 'dispersion', ...(FW && { fwhm: want, diff: st.diff }) };
+  // each ray's point (and its optical direction cosines there, for diffraction): on the surface, in its own x, y
+  const nd = (q, d) => [d[0] * Math.abs(q.n), d[1] * Math.abs(q.n)];
   const run = (k, tg) => {
     const fis = vis.filter(fi => fi < sys.fields.length);
     const fields = fis.map(fi => sys.fields[fi]);
     const own = k === null || k === C.active;
     const at = surf
-      ? own
-        ? r => r[tg.i + 1]?.loc ?? null
-        : r => (r[tg.i + 1] ? Optics.locOn(sOn, r[tg.i + 1].p) : null)
-      : r => (r.length > tg.j + 1 ? Optics.toPlane([r[tg.j]], pQ, pU)[0].xy : null);
-    const key = JSON.stringify([lams, fields, ng, surf ? tg.i : [tg.j, pQ, pU], own, sys.lambda]);
+      ? r => {
+          const h = r[tg.i + 1];
+          const xy = own ? h?.loc : h && Optics.locOn(sOn, h.p);
+          return xy ? [xy[0], xy[1], ...nd(h, Optics.toL(sOn, h.u))] : null;
+        }
+      : r => {
+          if (!(r.length > tg.j + 1)) return null;
+          const [q] = Optics.toPlane([r[tg.j]], pQ, pU);
+          return [...q.xy, ...nd(q, Optics.acrossAxes(q.u, pU))];
+        };
+    const key = JSON.stringify([lams, fields, ng, surf ? tg.i : [tg.j, pQ, pU], own, sys.lambda, opt]);
     if (!slCache.has(S)) slCache.set(S, new Map());
     const memo = slCache.get(S);
     if (!memo.has(key)) {
       if (!trace) return null;
       if (memo.size > 20) memo.clear();
-      memo.set(key, Optics.spotsVsLam(S, sys.rows, lams, fields, sys.rows[0].ap, ng, at, sys.lambda));
+      memo.set(key, Optics.spotsVsLam(S, sys.rows, lams, fields, sys.rows[0].ap, ng, at, sys.lambda, opt));
     }
     return { k, fis, fields, spots: memo.get(key) };
   };
@@ -807,25 +828,30 @@ function spotLam(p, { surf, i, j, sAt, frame, C, shown, cfgT, LsU, vis, plateOf 
     }, 150);
     return { ...p.slLast, notes: ['updating…'] };
   }
-  // the sizes, as the tab gives them: RMS, or the FWHM of a Gaussian with that RMS
-  const fw = sys.fwhm;
+  // the sizes: the FWHMs measured; else as the tab gives them, RMS, or the FWHM of a Gaussian with that RMS
+  const fw = !FW && sys.fwhm;
   const gR = fw ? 2 * Math.sqrt(Math.LN2) : 1;
   const gXY = fw ? 2 * Math.sqrt(2 * Math.LN2) : 1;
+  const of = (w, rms, g) => m => (FW ? m.fw?.[w] : rms(m) == null ? null : g * rms(m));
+  // (along the dispersion: its plate scale, x's or y's, whichever it runs nearer)
+  const pe = Math.abs(out.flatMap(o => o.spots.flat()).find(m => m?.e)?.e[0] ?? 0) > Math.SQRT1_2 ? 0 : 1;
   const parts = // [axis named, size, dash, the plate scale's axis (0: x, 1: y; a radius takes y's, as the tab's)]
     st.size === 'x & y'
       ? [
-          ['x', m => gXY * m.rx, null, 0],
-          ['y', m => gXY * m.ry, [4, 3], 1],
+          ['x', of('x', m => m.rx, gXY), null, 0],
+          ['y', of('y', m => m.ry, gXY), [4, 3], 1],
         ]
       : st.size === 'x' || st.size === 'y'
-        ? [[st.size, m => gXY * m[st.size === 'x' ? 'rx' : 'ry'], null, st.size === 'x' ? 0 : 1]]
-        : [['', m => gR * m.rms, null, 1]];
+        ? [[st.size, of(st.size, m => m[st.size === 'x' ? 'rx' : 'ry'], gXY), null, st.size === 'x' ? 0 : 1]]
+        : st.size === 'dispersion'
+          ? [['', of('e', m => m.re, gXY), null, pe]]
+          : [['', of('r', m => m.rms, gR), null, 1]];
   const tint = ks.length > 1;
   const series = out.flatMap(({ k, fis, fields, spots }) =>
     fis.flatMap((fi, n) =>
       parts.map(([ax, v, dash, pa]) => ({
         x: lams,
-        y: spots.map(row => row[n] && v(row[n])),
+        y: spots.map(row => (row[n] && v(row[n])) ?? null),
         ps: plateOf(fi, pa), // (mm per rad: as an angle, if chosen)
         color: tint ? cfgHue(k) : fc(fi),
         dash,
@@ -839,19 +865,27 @@ function spotLam(p, { surf, i, j, sAt, frame, C, shown, cfgT, LsU, vis, plateOf 
   const top = Math.max(0, ...series.flatMap(s => s.y.filter(Number.isFinite)));
   const [f, u] = ang
     ? [ANG[ang][0], { deg: '°', arcmin: 'arcmin', arcsec: 'arcsec', rad: 'rad' }[ang]]
-    : ({ mm: [1, 'mm'], um: [1e3, 'µm'], m: [1e-3, 'm'] }[opts.uLat] ?? (top < 0.1 ? [1e3, 'µm'] : [1, 'mm']));
+    : ({ mm: [1, 'mm'], um: [1e3, 'µm'], m: [1e-3, 'm'] }[opts.uLat] ??
+      (top < 0.1 ? [1e3, 'µm'] : [1, 'mm']));
   for (const s of series) {
     s.y = s.y.map(v => (Number.isFinite(v) ? (v * f) / (ang ? s.ps : 1) : null));
     delete s.ps;
   }
-  const what = `${fw ? 'FWHM' : 'RMS'}${st.size === 'radius' ? (fw ? '' : ' radius') : ' ' + st.size}`;
+  // (short: the axis is ~20 characters high; the settings above it say the rest)
+  const what = `${FW || fw ? 'FWHM' : 'RMS'}${st.size === 'radius' ? (FW || fw ? '' : ' radius') : st.size === 'dispersion' ? ', dispersion' : ' ' + st.size}`;
+  const flat = st.size === 'dispersion' && out.some(o => o.spots.flat().some(m => m && !m.e));
   return (p.slLast = {
     series,
     xlabel: 'λ (µm)',
     ylabel: `${what} (${u})`,
     ylim: [0, null],
     vlines: LsU.filter(l => l >= lo && l <= hi).map(l => ({ x: l })), // (the design's wavelengths)
-    notes: series.some(s => s.y.some(v => v === null)) ? ['gaps: no rays get here at those wavelengths'] : [],
+    notes: [
+      ...(flat ? ['gaps: no dispersion here (the image doesn’t walk with wavelength)'] : []),
+      ...(!flat && series.some(s => s.y.some(v => v === null))
+        ? ['gaps: no rays get here at those wavelengths']
+        : []),
+    ],
   });
 }
 

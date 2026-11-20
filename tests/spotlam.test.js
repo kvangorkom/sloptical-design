@@ -44,5 +44,54 @@ test('fields side by side; nowhere to land is null', () => {
   const sp = O.spotsVsLam(S, rows, [0.5, 0.6], [0, 0.2], a, 11, onImage, lam0);
   assert.equal(sp[0].length, 2);
   assert.ok(sp[1][1].cy !== sp[1][0].cy, 'the off-axis field lands elsewhere');
-  assert.deepEqual(O.spotsVsLam(S, rows, [0.5], [0], a, 11, () => null, lam0), [[null]]);
+  assert.deepEqual(
+    O.spotsVsLam(S, rows, [0.5], [0], a, 11, () => null, lam0),
+    [[null]],
+  );
+});
+
+test('FWHM from the profile: a defocused disk’s 2ρ, its line spread function’s √3 ρ; with diffraction, a sharp spot’s', () => {
+  const S = O.build(rows);
+  const nd = (h, v) => [v[0] * Math.abs(h.n), v[1] * Math.abs(h.n)];
+  const on = r => r[3]?.loc && [...r[3].loc.slice(0, 2), ...nd(r[3], O.toL(S[2], r[3].u))];
+  const l = 0.45;
+  const nl = O.nAt(n0, V, l, lam0);
+  const ρ = (a * Math.abs(bfl(n0) - bfl(nl))) / bfl(nl);
+  const [[m], [m0]] = O.spotsVsLam(S, rows, [l, lam0], [0], a, 61, on, lam0, { fwhm: ['r', 'x', 'y'] });
+  // a uniform disk: above half its peak all over (2ρ), seen edge on a semicircle, √(1 − x²) half high at √3/2 (to 3%: the
+  // kernel's smoothing of its edge, and the lens's spherical aberration)
+  near(m.fw.r, 2 * ρ, 0.03 * 2 * ρ, 'round');
+  near(m.fw.x, Math.sqrt(3) * ρ, 0.03 * Math.sqrt(3) * ρ, 'x');
+  near(m.fw.y, m.fw.x, 1e-4 * m.fw.x, 'y (up to binning)');
+  near(m.na.x, (a * (nl - 1)) / R, 1e-3 * ((a * (nl - 1)) / R), 'the beam’s NA: a / f′');
+  // diffraction limited (the primary wavelength's focus): the Gaussian of the Airy core's FWHM, 0.5145 λ/NA, and the line
+  // spread function's, 0.5008 λ/NA
+  const [[d]] = O.spotsVsLam(S, rows, [lam0], [0], a, 61, on, lam0, { fwhm: ['r', 'x'], diff: true });
+  const NA = (a * (n0 - 1)) / R;
+  near(d.fw.r, (0.5145 * lam0 * 1e-3) / NA, 0.01 * ((0.5145 * lam0 * 1e-3) / NA), 'the Airy core');
+  near(d.fw.x, (0.5008 * lam0 * 1e-3) / NA, 0.01 * ((0.5008 * lam0 * 1e-3) / NA), 'across a line');
+  assert.ok(m0.fw.r < 0.01 * d.fw.r, `geometrically, nearly a point: ${m0.fw.r}`);
+  assert.equal(d.fg.x < 0.01 * d.fw.x, true, 'its geometric width alone');
+});
+
+test('the dispersion: a prism walks the image along y; the line spread along it, e', () => {
+  // a 10° prism (n 1.5168, V 64.17) before an ideal lens f 100: the image walks f dδ/dλ along the dispersion
+  const P = [
+    { R: 0, t: 10, ap: a, lam: lam0 },
+    surf({ n: n0, abbe: V, t: 5 }),
+    surf({ tilt: 10, t: 20 }),
+    { ...surf({ t: 100 }), type: 'paraxial', f: 100 },
+    surf(),
+  ];
+  const S = O.build(P);
+  const on = r => r[4]?.loc ?? null;
+  const [[m]] = O.spotsVsLam(S, P, [0.5], [0], a, 21, on, lam0, { disp: true, fwhm: ['e'] });
+  const dn = (O.nAt(n0, V, 0.5 * 1.0001, lam0) - O.nAt(n0, V, 0.5 * 0.9999, lam0)) / (2e-4 * 0.5); // dn/dλ (/µm)
+  const n5 = O.nAt(n0, V, 0.5, lam0);
+  const sinT = Math.sin((10 * Math.PI) / 180);
+  const dδ = Math.abs(sinT * dn) / Math.sqrt(1 - (n5 * sinT) ** 2); // (out of the tilted face: n sin 10° = sin θ′)
+  near(Math.hypot(...m.D), 100 * dδ, 1e-3 * 100 * dδ, 'f dδ/dλ');
+  near(Math.abs(m.e[1]), 1, 1e-9, 'along y');
+  near(m.re, m.ry, 1e-12, 'its RMS along e');
+  assert.equal(m.fw.e, O.spotsVsLam(S, P, [0.5], [0], a, 21, on, lam0, { fwhm: ['y'] })[0][0].fw.y);
 });
