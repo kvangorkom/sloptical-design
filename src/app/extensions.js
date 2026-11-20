@@ -691,7 +691,7 @@ $('xCopy').onclick = () => {
   );
 };
 /** Settings for the extension (PARAMS): 'surface' (an optic's index, 'previous', or with pupil: true also 'pupil'), 'number',
- *  'choice' (options) or 'bool'. */
+ *  'choice' (options) or 'bool'; a title is its tooltip. */
 function extControls(p, e) {
   const box = p.el.querySelector('.popE');
   const P = Object.entries(e?.params ?? {});
@@ -707,7 +707,7 @@ function extControls(p, e) {
   ];
   box.innerHTML = P.map(
     ([k, d]) =>
-      `<label>${esc(d.label ?? k)} ` +
+      `<label${d.title ? ` title="${esc(d.title)}"` : ''}>${esc(d.label ?? k)} ` +
       (d.type === 'surface'
         ? `<select data-p="${esc(k)}">${optics
             .filter(([o]) => o !== 'pupil' || d.pupil)
@@ -907,12 +907,35 @@ function plotSpec(g, o, W, H) {
     }
   });
   g.restore();
+  if (ser.length > 1) {
+    // the key, on the plot's background (faintly see-through) so the curves under it don't muddle it
+    const kw = Math.max(...ser.map(sr => (sr.label ? g.measureText(sr.label).width : 0)));
+    if (kw > 0) {
+      g.save();
+      g.globalAlpha = 0.85;
+      g.fillStyle = tok('--panel');
+      g.fillRect(R - 26 - kw, T + 1, kw + 26, 12 * ser.length + 2);
+      g.restore();
+    }
+  }
   if (ser.length > 1)
     ser.forEach((sr, k) => {
+      // the key: each label with a sample of its line (dashed as drawn) or its dot
       if (!sr.label) return;
-      g.fillStyle = sr.color ?? fc(k);
+      const y = T + 10 + 12 * k;
+      g.fillStyle = g.strokeStyle = sr.color ?? fc(k);
+      if (sr.points) g.fillRect(R - 10, y - 5, 3, 3);
+      else {
+        g.lineWidth = 1.5;
+        g.setLineDash(Array.isArray(sr.dash) ? sr.dash : []);
+        g.beginPath();
+        g.moveTo(R - 18, y - 3.5);
+        g.lineTo(R - 2, y - 3.5);
+        g.stroke();
+        g.setLineDash([]);
+      }
       g.textAlign = 'right';
-      g.fillText(sr.label, R - 2, T + 10 + 12 * k);
+      g.fillText(sr.label, R - 22, y);
       g.textAlign = 'left';
     });
   const un = (log, v) => (log ? 10 ** v : v);

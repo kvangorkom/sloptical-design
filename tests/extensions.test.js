@@ -314,7 +314,7 @@ base = {"fields": [0], "field_unit": "deg", "wavelength_um": 0.5, "wavelengths_u
         "pupil": {"semi_diameter": ${a}, "beam_R": 0}, "surfaces": surfs}
 out = []
 for d, kind, params in ((0, "surface", {}), (0, "beam", {"lmin": 0.4, "lmax": 0.6, "samples": 5}),
-                        (2, "beam", {"diffraction": False}), (2, "beam", {"diffraction": False, "width": "2.355 × RMS"}),
+                        (2, "beam", {"diffraction": False}), (2, "beam", {"diffraction": False, "width": "Gaussian (2.355 × RMS)"}),
                         (0, "beam", {"diffraction": False}), (0, "beam", {})):
     rows = json.loads(sys.argv[4])[str(d)]
     tgt = {"kind": kind, "surface": 2 if kind == "surface" else None, "segment": 2, "s": ${f} + d}

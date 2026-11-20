@@ -6,7 +6,7 @@ glasses take their own indices) to this plane, and finds:
   - the linear dispersion dx/dλ (mm/µm): how far the chief ray's image walks per µm, from λ ± a little. Its direction is the
     dispersion direction, e (a grating's smile and a tilted detector turn it with field and wavelength: each is its own);
   - the line width W across it: the spot's line spread function along e (the ray hits projected on e, a histogram) and its
-    full width at half maximum. 'FWHM' measures that profile itself; '2.355 × RMS' takes the Gaussian with the same RMS
+    full width at half maximum. 'measured FWHM' measures that profile itself; 'Gaussian (2.355 × RMS)' takes the Gaussian with the same RMS
     width. With diffraction (the default) the profile is convolved with the diffraction-limited line spread function of
     the beam's numerical aperture along e (NA_e: half the spread of the rays' direction cosines along e, times the index),
     taken as the Gaussian of the same FWHM, 0.5008 λ / NA_e (a uniformly filled round pupil's; a perfect spectrograph
@@ -29,7 +29,11 @@ PARAMS = {
     "lmin": {"label": "from (µm, 0 = auto)", "type": "number", "default": 0},
     "lmax": {"label": "to (µm, 0 = auto)", "type": "number", "default": 0},
     "samples": {"label": "samples", "type": "number", "default": 21},
-    "width": {"label": "width", "type": "choice", "options": ["FWHM", "2.355 × RMS"], "default": "FWHM"},
+    "width": {"label": "width", "type": "choice", "options": ["measured FWHM", "Gaussian (2.355 × RMS)"],
+              "default": "measured FWHM",
+              "title": "measured FWHM: the line's own profile along the dispersion, between its half-maximum points. "
+                       "Gaussian (2.355 × RMS): the FWHM of a Gaussian with the line's RMS width; the same for a Gaussian "
+                       "line, narrower for a flat-topped one (defocus), wider for a sharp core with wings (aberration halos)."},
     "diffraction": {"label": "with diffraction", "type": "bool", "default": True},
     "rays": {"label": "rays across", "type": "number", "default": 31},
 }
@@ -108,7 +112,7 @@ def run(ctx):
     lam0 = ctx["wavelength_um"]
     if lmin <= lam0 <= lmax and min(abs(l - lam0) for l in L) > 1e-12:
         L = sorted(L + [lam0])                                 # (the primary wavelength's own values, for the watch)
-    gaussian = get("width") != "FWHM"
+    gaussian = "RMS" in str(get("width"))                        # (also the earlier names, "FWHM" and "2.355 × RMS")
     diff = bool(get("diffraction"))
     PX, PY = _grid(a, max(3, min(101, int(get("rays")))))
 
@@ -192,7 +196,7 @@ def run(ctx):
         return {"notes": ["No wavelength in the range reaches this plane with a width to measure"
                           + (f" ({', '.join(sorted(why))})." if why else ".")]}
 
-    notes = [f"{'Gaussian (2.355 × RMS)' if gaussian else 'FWHM'} line width"
+    notes = [f"{'Gaussian (2.355 × RMS)' if gaussian else 'measured FWHM'} line width"
              + (", with diffraction" if diff else ", geometric only") + f"; {lmin:.4g}–{lmax:.4g} µm"
              + (" (the design's wavelengths)" if auto else "")]
     values = {"R, least over the range": min(Rs)}

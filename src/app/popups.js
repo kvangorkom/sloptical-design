@@ -2,7 +2,8 @@
 // `hov` follows the cursor; clicking pins it. Dragging a pinned popup docks it: it stays open, updates live with every
 // edit, and a fresh hover popup takes its place. Any number can be docked; × closes one.
 // Footprint: all fields overlaid (surface: segment-centred, with clear aperture). Spot: one panel per field, centroid-relative,
-// with RMS radius and optional Airy disk (one per wavelength, 0.61 λ/NA). WFE: OPD over the entrance pupil after removing
+// with RMS radius and optional Airy disk (one per wavelength, 0.61 λ/NA); pinned, also spot size against wavelength beside it
+// (spotLam). WFE: OPD over the entrance pupil after removing
 // piston, tilt and the best-fit sphere; a row of panels per wavelength, in its own waves. A pinned popup's chips choose
 // which fields (p.off: the ones hidden) and, on Spot and WFE, which wavelengths (p.offL) it shows; with configurations,
 // which of them (p.cfgs, by id; none chosen: the active one), each traced in its own rows and beam: on Footprint and Spot
@@ -668,14 +669,15 @@ function renderPop(p, sub) {
       : [blk];
   const top = bs.length > 1 ? 16 : 0;
   const gap = bs.length > 1 ? 8 : 0;
-  const HS = top + Math.max(...bs.map(b => b.h)); // (the spots; the plot against wavelength under them)
+  const WS = bs.reduce((v, b) => v + b.w, 0) + gap * (bs.length - 1); // (the spots; the plot against wavelength beside them)
+  const HS = top + Math.max(...bs.map(b => b.h));
   const lp =
     mode === 'spot' && on && !back
-      ? spotLam(p, { surf, i, j, sAt, frame, C, shown, cfgT, LsU, vis })
+      ? spotLam(p, { surf, i, j, sAt, frame, C, shown, cfgT, LsU, vis, plateOf: plate })
       : null;
-  const PH = lp ? 210 : 0;
-  const W = Math.max(bs.reduce((v, b) => v + b.w, 0) + gap * (bs.length - 1), lp ? 340 : 0);
-  const HT = HS + PH;
+  const [PX, PW] = lp ? [WS + 12, 300] : [WS, 0]; // (its left edge and width)
+  const W = PX + PW;
+  const HT = Math.max(HS, lp ? 180 : 0);
   const g = p.c.getContext('2d');
   p.c.width = W * r;
   p.c.height = HT * r;
@@ -697,12 +699,12 @@ function renderPop(p, sub) {
   let lpAt = null;
   if (lp) {
     g.save();
-    g.translate(0, HS);
-    lpAt = plotSpec(g, lp, W - 8, PH); // (room for the last tick's label)
+    g.translate(PX, 0);
+    lpAt = plotSpec(g, lp, PW - 8, HT); // (room for the last tick's label)
     g.restore();
   }
   plotHover(p.c, (x, y) => {
-    if (y >= HS) return lpAt?.(x, y - HS);
+    if (x >= PX) return lpAt?.(x - PX, y);
     const h = hitsAll.find(h => x >= h.x && x < h.x + P && y >= h.y && y < h.y + P - 14);
     return h?.at(x - h.x - P / 2, h.y + P / 2 - 6 - y);
   });
@@ -711,18 +713,19 @@ function renderPop(p, sub) {
   place(p);
 }
 
-/** Spot size against wavelength (the Spot tab of a pinned popup, under the spots): each field's spot traced at n
+/** Spot size against wavelength (the Spot tab of a pinned popup, beside the spots): each field's spot traced at n
  *  wavelengths from lo to hi through the same optics (Optics.spotsVsLam; blank: the design's range, ±5% about a lone
  *  wavelength), as the tab measures it: its RMS radius (or the FWHM, File ▸ Options), or its spread in x, in y, or both
  *  (y dashed). Fields as the field chips show them, and each configuration the configuration chips show, traced in its
  *  own rows and placed in the active one's frame (its surface, or the probe plane), in its hue when there are several.
+ *  In the tab's units: lengths, or angles through the plate scale here (plateOf(fi, axis), mm per rad).
  *  Settings: p.sl ({ lo, hi, n, size }; new popups take the last used). The pupil grid is coarsened so a plot traces
  *  ~30 000 rays at most, and each configuration's result is kept with its layout. After an edit the last plot stays up
  *  (marked as updating) and is traced again once edits pause (150 ms), so a drag isn't slowed by it. Returns the plot
  *  (plotSpec's). */
 const SL_SIZES = ['radius', 'x', 'y', 'x & y'];
 const slCache = new WeakMap(); // a layout's surfaces → Map(what was asked → spots)
-function spotLam(p, { surf, i, j, sAt, frame, C, shown, cfgT, LsU, vis }) {
+function spotLam(p, { surf, i, j, sAt, frame, C, shown, cfgT, LsU, vis, plateOf }) {
   const box = p.el.querySelector('.popL');
   let saved = {};
   try {
@@ -808,30 +811,39 @@ function spotLam(p, { surf, i, j, sAt, frame, C, shown, cfgT, LsU, vis }) {
   const fw = sys.fwhm;
   const gR = fw ? 2 * Math.sqrt(Math.LN2) : 1;
   const gXY = fw ? 2 * Math.sqrt(2 * Math.LN2) : 1;
-  const parts =
+  const parts = // [axis named, size, dash, the plate scale's axis (0: x, 1: y; a radius takes y's, as the tab's)]
     st.size === 'x & y'
       ? [
-          ['x', m => gXY * m.rx, null],
-          ['y', m => gXY * m.ry, [4, 3]],
+          ['x', m => gXY * m.rx, null, 0],
+          ['y', m => gXY * m.ry, [4, 3], 1],
         ]
       : st.size === 'x' || st.size === 'y'
-        ? [[st.size, m => gXY * m[st.size === 'x' ? 'rx' : 'ry'], null]]
-        : [['', m => gR * m.rms, null]];
+        ? [[st.size, m => gXY * m[st.size === 'x' ? 'rx' : 'ry'], null, st.size === 'x' ? 0 : 1]]
+        : [['', m => gR * m.rms, null, 1]];
   const tint = ks.length > 1;
   const series = out.flatMap(({ k, fis, fields, spots }) =>
     fis.flatMap((fi, n) =>
-      parts.map(([ax, v, dash]) => ({
+      parts.map(([ax, v, dash, pa]) => ({
         x: lams,
         y: spots.map(row => row[n] && v(row[n])),
+        ps: plateOf(fi, pa), // (mm per rad: as an angle, if chosen)
         color: tint ? cfgHue(k) : fc(fi),
         dash,
         label: `${tint ? cfgLetter(k) + ' ' : ''}${fl(fields[n])}${ax ? ' ' + ax : ''}`,
       })),
     ),
   );
+  // in the tab's units (File ▸ Options ▸ Units): angles through each field's plate scale here, if chosen and there is one
+  // (the active configuration's, as the tab's), else lengths
+  const ang = ANG[opts.uSpot] && series.every(s => s.ps > 0) && opts.uSpot;
   const top = Math.max(0, ...series.flatMap(s => s.y.filter(Number.isFinite)));
-  const [f, u] = { mm: [1, 'mm'], um: [1e3, 'µm'], m: [1e-3, 'm'] }[opts.uLat] ?? (top < 0.1 ? [1e3, 'µm'] : [1, 'mm']);
-  for (const s of series) s.y = s.y.map(v => (Number.isFinite(v) ? v * f : null));
+  const [f, u] = ang
+    ? [ANG[ang][0], { deg: '°', arcmin: 'arcmin', arcsec: 'arcsec', rad: 'rad' }[ang]]
+    : ({ mm: [1, 'mm'], um: [1e3, 'µm'], m: [1e-3, 'm'] }[opts.uLat] ?? (top < 0.1 ? [1e3, 'µm'] : [1, 'mm']));
+  for (const s of series) {
+    s.y = s.y.map(v => (Number.isFinite(v) ? (v * f) / (ang ? s.ps : 1) : null));
+    delete s.ps;
+  }
   const what = `${fw ? 'FWHM' : 'RMS'}${st.size === 'radius' ? (fw ? '' : ' radius') : ' ' + st.size}`;
   return (p.slLast = {
     series,
