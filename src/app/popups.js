@@ -205,7 +205,8 @@ function renderPop(p) {
       ? (sys.rows[i + 1].plot ?? (on ? 'edit' : last ? 'spot' : 'footprint'))
       : pref('optic_beamtab') || 'footprint');
   if ((p.pinned || p.docked) && !p.mode) p.mode = mode; // pinned or docked: keeps its tab from then on
-  if (mode.startsWith('ext:') && !extFor(surf).some(e => 'ext:' + e.id === mode)) mode = 'footprint'; // extension removed
+  if (mode.startsWith('ext:') && !extFor(surf, surf ? i : t.j).some(e => 'ext:' + e.id === mode))
+    mode = 'footprint'; // extension removed (or not for this plane)
   const samp = fi =>
     surf
       ? (back ? (BB[fi] ?? []).filter(r => r.length > j).map(r => r[j]) : footprint(i, fi)).map(q => ({
@@ -318,7 +319,7 @@ function renderPop(p) {
   q('.popS').hidden = !values;
   p.c.hidden = values;
   renderEdit(p, surf && on && values ? i + 1 : null);
-  syncExtTabs(p, surf && !back);
+  syncExtTabs(p, surf && !back, surf ? i : t.j);
   q('.popD').hidden = !AXB; // a double pass: way out or way back
   q('.popD').setAttribute('aria-pressed', back);
   q('.popD').title = back

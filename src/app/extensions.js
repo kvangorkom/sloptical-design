@@ -6,10 +6,14 @@
 // ctx.trace() and ctx.plane() to trace any ray) and returns a plot (see plotSpec), or for an export {filename, text, notes}
 // (see exportDialog). Results arrive asynchronously; each place that shows one keeps its latest.
 // Scripts are kept in this browser (localStorage) with their settings; see extensions/README.md for the interface.
-const PYODIDE = 'https://cdn.jsdelivr.net/npm/pyodide@314.0.7/';
+/** Pyodide's full distribution: its own files and every package's wheel. (Not the npm package, which has only the core:
+ *  the packages a script imports, numpy and the rest, aren't there, and the error page that comes back in their place fails
+ *  its lock-file hash.) */
+const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v314.0.7/full/';
 /** Pyodide's own files and their hashes: a file that doesn't match is refused. The packages it fetches (numpy, …) are
  *  checked against the hashes in pyodide-lock.json, so these cover everything it loads. Update them with PYODIDE (the
- *  files are the npm package's: openssl dgst -sha384 -binary FILE | openssl base64 -A). */
+ *  files are the same as the npm package's: openssl dgst -sha384 -binary FILE | openssl base64 -A). */
+
 const PY_SRI = {
   'pyodide.mjs': 'sha384-Lp79fMwxa4n2BLtugpUAoQMlbxIdg8iCUiP1r3h7nJLkQjwlXT1JzZTeHVL+f4Dg',
   'pyodide.asm.mjs': 'sha384-/2281iaC0Iimw0B3Kagy1DBfZcJG3W4KYW+EmOqhsdY3fR9BJ88FE2Zt6y0KQKpa',
@@ -21,13 +25,20 @@ const PYBOOT = [
   'import json, math',
   'class Ctx(dict):',
   '    """The popup\'s context: a dict of data plus ray-trace helpers (see extensions/README.md in Sloptical Design)."""',
-  '    def trace(self, field, px, py):',
-  '        """States of the ray from pupil point (px, py) of the field, one per surface reached: dicts p, u (world), n, L."""',
-  '        return json.loads(self._js.trace(json.dumps(field) if isinstance(field, (list, tuple)) else field, px, py))',
-  '    def plane(self, segment, s, field, px, py):',
+  '    def trace(self, field, px, py, wavelength_um=None, surface=None):',
+  '        """States of the ray from pupil point (px, py) of the field, at the start and after each surface reached: dicts p, u',
+  '        (world), n, L, loc (the hit in that surface\'s own x, y). With surface, only the state after it (None if lost).',
+  '        wavelength_um: another wavelength, through the same optics. px, py may be sequences: a list back, one per ray."""',
+  '        return json.loads(self._js.trace(_f(field), *_pp(px, py), wavelength_um, surface))',
+  '    def plane(self, segment, s, field, px, py, wavelength_um=None):',
   '        """The ray on the plane s mm along axis segment `segment` (0: pupil to the first surface; k: after surface k-1),',
-  '        perpendicular to the axis: x, y (mm from the axis point), dx, dy, dz (direction cosines there), index, L. None if lost."""',
-  '        return json.loads(self._js.plane(segment, s, json.dumps(field) if isinstance(field, (list, tuple)) else field, px, py))',
+  '        perpendicular to the axis: x, y (mm from the axis point), dx, dy, dz (direction cosines there), index, L. None if lost.',
+  '        wavelength_um: another wavelength, through the same optics. px, py may be sequences: a list back, one per ray."""',
+  '        return json.loads(self._js.plane(segment, s, _f(field), *_pp(px, py), wavelength_um))',
+  'def _f(field): return json.dumps(_clean(field)) if hasattr(field, "__len__") else field',
+  'def _pp(px, py):',
+  '    if hasattr(px, "__len__"): return json.dumps(_clean(px)), json.dumps(_clean(py))',
+  '    return float(px), float(py)',
   'def _clean(o):',
   '    if hasattr(o, "tolist"): o = o.tolist()',
   '    if isinstance(o, float): return o if math.isfinite(o) else None',
@@ -46,52 +57,21 @@ function pyWorker() {
   let ready;
   const spaces = new Map(); // script id → its namespace
   let lay = { key: null };
-  const layout = rows => {
-    const key = JSON.stringify(rows);
-    if (lay.key !== key) {
-      const S = Optics.build(rows);
-      lay = { key, S, AX: [{ p: [0, 0, 0], u: [0, 0, 1] }, ...S.map(s => ({ p: s.P, u: s.uOut }))] };
-    }
-    return lay;
-  };
-  /** A plane's axes across the beam, as Optics.toPlane measures x and y (3D: Optics.axesAcross), so directions there are in
-   *  the same frame as positions. */
-  const axes = u =>
-    Optics.axesAcross(u) ?? [
-      [1, 0, 0],
-      [0, u[2], -u[1]],
-    ];
-  /** ctx.trace and ctx.plane, on the design's own surfaces (the same engine as the page's). A field may come as JSON (a pair
-   *  [x, y] from Python). */
+  /** ctx.trace and ctx.plane, on the design's own surfaces (Optics.rayAccess: the same engine as the page's), kept while the
+   *  rows stay the same. From Python: a field as JSON (a pair [x, y]), and px, py either numbers or JSON lists (a batch: a
+   *  list back, one per ray). */
   const helpers = rows => {
-    const { S, AX } = layout(rows);
-    const ray = (f, px, py_) => {
-      if (typeof f === 'string') f = JSON.parse(f);
-      return [Optics.start(px, py_, f, S.beam), ...Optics.trace(S, px, py_, f)];
+    const key = JSON.stringify(rows);
+    if (lay.key !== key) lay = { key, A: Optics.rayAccess(rows) };
+    const { A } = lay;
+    const arg = v => (typeof v === 'string' ? JSON.parse(v) : v);
+    const each = (px, py_, one) => {
+      [px, py_] = [arg(px), arg(py_)];
+      return JSON.stringify(Array.isArray(px) ? px.map((x, k) => one(x, py_[k])) : one(px, py_));
     };
     return {
-      trace: (f, px, py_) => JSON.stringify(ray(f, px, py_).map(q => ({ p: q.p, u: q.u, n: q.n, L: q.L }))),
-      plane: (j, s, f, px, py_) => {
-        const r = ray(f, px, py_);
-        if (r.length <= j) return 'null';
-        const u = AX[j].u;
-        const [ex, ey] = axes(u);
-        const [q] = Optics.toPlane(
-          [r[j]],
-          AX[j].p.map((v, k) => v + s * u[k]),
-          u,
-        );
-        const d = q.u;
-        return JSON.stringify({
-          x: q.xy[0],
-          y: q.xy[1],
-          dx: Optics.dot(d, ex),
-          dy: Optics.dot(d, ey),
-          dz: Optics.dot(d, u),
-          index: q.n,
-          L: q.L,
-        });
-      },
+      trace: (f, px, py_, l, i) => each(px, py_, (x, y) => A.trace(arg(f), x, y, l, i)),
+      plane: (j, s, f, px, py_, l) => each(px, py_, (x, y) => A.plane(j, s, arg(f), x, y, l)),
     };
   };
   async function init({ engine, base, sri, boot }) {
@@ -146,7 +126,13 @@ function pyWorker() {
         spaces.get(m.id)?.destroy();
         spaces.set(m.id, g);
         return reply({
-          ok: { name: get('NAME'), desc: get('DESCRIPTION'), targets: get('TARGETS'), params: get('PARAMS') },
+          ok: {
+            name: get('NAME'),
+            desc: get('DESCRIPTION'),
+            targets: get('TARGETS'),
+            params: get('PARAMS'),
+            after: get('AFTER'),
+          },
         });
       }
       if (m.t === 'drop') {
@@ -255,6 +241,8 @@ function peek(e) {
   const n = e.code.match(/^NAME\s*=\s*(["'])(.*?)\1/m);
   if (t) e.targets = [...t[1].matchAll(/["'](\w+)["']/g)].map(x => x[1]);
   if (n) e.name = n[2];
+  const a = e.code.match(/^AFTER\s*=\s*(["'])(.*?)\1/m);
+  e.after = a ? a[2] : null;
   return e;
 }
 for (const e of exts) {
@@ -283,8 +271,14 @@ const saveExts = () => {
     );
   } catch {}
 };
-const extFor = surf =>
-  exts.filter(e => (e.targets ?? ['beam', 'surface']).includes(surf ? 'surface' : 'beam'));
+/** The extensions for a popup: a surface's or a beam's; with segment j (the popup's plane is in it), only those whose AFTER
+ *  type (as the table's Type column names it, e.g. 'grating') is met by some surface before the plane. */
+const extFor = (surf, j) =>
+  exts.filter(
+    e =>
+      (e.targets ?? ['beam', 'surface']).includes(surf ? 'surface' : 'beam') &&
+      (!e.after || j == null || sys.rows.slice(1, j + 1).some(r => typeOf(r) === e.after)),
+  );
 /** Run a script's top level (in the worker, its own namespace) and read its interface; packages it imports load first. */
 function loadExt(e) {
   return (e.ready ??= python()
@@ -296,6 +290,7 @@ function loadExt(e) {
         name: String(i.name ?? e.file),
         desc: String(i.desc ?? ''),
         targets: Array.isArray(i.targets) ? i.targets.map(String) : ['beam', 'surface'],
+        after: typeof i.after === 'string' ? i.after : null,
         params: Object.fromEntries(
           Object.entries(P).filter(
             ([k, d]) => d && typeof d === 'object' && !/^(__proto__|constructor|prototype)$/.test(k),
@@ -471,9 +466,9 @@ function extDialog() {
 }
 
 /** Add the extension tabs that fit this popup's target (once per change of the list). */
-function syncExtTabs(p, surf) {
+function syncExtTabs(p, surf, j) {
   const m = p.el.querySelector('.popM');
-  const want = extFor(surf);
+  const want = extFor(surf, j);
   const key = want.map(e => e.id + e.name).join();
   if (m.dataset.ext === key) return;
   m.dataset.ext = key;
@@ -519,6 +514,8 @@ function extCtx(e, tg) {
       aoi_deg: q.aoi,
       foci: Optics.foci(q).map(f => f && yz(f)),
       tilt_y: sys.rows[k + 1].tiltY ?? 0,
+      lines: sys.rows[k + 1].lines ?? 0, // a grating: lines/mm and order (0: not one)
+      order: sys.rows[k + 1].lines ? (sys.rows[k + 1].order ?? 1) : 0,
       clock: sys.rows[k + 1].clock ?? 0, // 3D: the same in full [x, y, z] (the y–z pairs above drop x)
       xyz: {
         vertex: q.V,

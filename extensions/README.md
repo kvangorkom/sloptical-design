@@ -21,6 +21,7 @@ A script defines:
 | `run(ctx)` | yes | Returns the plot (below). |
 | `DESCRIPTION` | no | A tooltip and a line in the Extensions list. |
 | `TARGETS` | no | `["beam", "surface"]` (the default), or just one: which popups get the tab. `["export"]` makes it an export instead (below). |
+| `AFTER` | no | A surface type, as the table's Type column names it (e.g. `"grating"`): the tab shows only on planes after such a surface. |
 | `PARAMS` | no | Settings shown above the plot, e.g. `{"optic": {"label": "from", "type": "surface", "default": "previous"}}`. Types: `surface` (an optic's index, or `"previous"`; add `"pupil": True` to offer the entrance pupil too, as `"pupil"`), `number`, `choice` (with `options`), `bool`. |
 
 `ctx` is a dict. Lengths are in mm, angles in degrees, and positions `[y, z]` are in the layout's frame (pupil at the origin, the axis starting along +z):
@@ -29,6 +30,7 @@ A script defines:
 - **`surfaces`:** one per surface:
   - `index`, `name`, `type`
   - `R`, `k`, `off_axis` (always the height, mm), `normal_angle` (the parent's normal angle there, deg), `tilt`, `t`
+  - `lines`, `order`: a grating's lines/mm and diffraction order (0 for other surfaces)
   - `n_in`, `n_out`, `semi_aperture`
   - `vertex`, `axis`, `hit`, `out_axis`
   - `aoi_deg`, `foci`
@@ -42,8 +44,9 @@ A script defines:
   - `pupil_x`, `pupil_y`: where each ray crossed the pupil
 - **`name`, `system`:** the design's name (its file name) and the system JSON itself, as saved.
 - **`params`:** the current settings.
-- **`ctx.plane(segment, s, field, px, py)`** traces any ray from pupil point (px, py) of a field to any plane, returning `x, y, dx, dy, dz, index, L` (L is the optical path; the direction in the same x, y axes as the position), or `None` if the ray is lost. A field is a number (along y) or a pair `[x, y]`.
-- **`ctx.trace(field, px, py)`** returns the ray's world state after every surface (`p`, `u`, `n`, `L`).
+- **`ctx.plane(segment, s, field, px, py, wavelength_um=None)`** traces any ray from pupil point (px, py) of a field to any plane, returning `x, y, dx, dy, dz, index, L` (L is the optical path; the direction in the same x, y axes as the position), or `None` if the ray is lost. A field is a number (along y) or a pair `[x, y]`.
+- **`ctx.trace(field, px, py, wavelength_um=None, surface=None)`** returns the ray's world state at the start and after every surface (`p`, `u`, `n`, `L`, and `loc`, where it hit that surface in its own x, y); with `surface`, only the state after that one (`None` if lost before).
+- Both take any **`wavelength_um`**, not just the design's: the same optics (placed by the primary wavelength), with each glass's index and each grating's diffraction at that wavelength. Both also take **sequences** for `px` and `py` (lists or numpy arrays) and return a list, one per ray: much faster than a call per ray.
 
 `run` returns a dict. Everything is optional:
 - **`series`:** `[{"x": [...], "y": [...], "label": ..., "points": False}]`, drawn as lines (or as dots with `"points": True`). numpy arrays are fine.
@@ -57,4 +60,5 @@ A script defines:
 ## Examples
 
 - `talbot.py`: a popup tab plotting the fractional Talbot distance z/z_T at the popup's plane against the spatial frequency of a ripple on a chosen optic.
+- `resolving_power.py`: a tab on planes after a grating plotting the spectral resolving power R = λ/Δλ against wavelength (range and sampling set in the tab), with Δλ the line's FWHM along the dispersion over the linear dispersion, optionally with diffraction.
 - `poppy_toml.py`: **File ▸ Export poppy_utils (.toml)…**, a [poppy_utils](https://github.com/kvangorkom/poppy_utils) Fresnel model of the design, unfolded along the axis.

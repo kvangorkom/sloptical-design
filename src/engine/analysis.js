@@ -561,7 +561,61 @@
     );
   }
 
+  /** Rays on demand, as extensions trace them (their ctx.trace and ctx.plane): through rows' optics at the primary
+   *  wavelength, or at any other λ (µm) through the same optics (atWavelength, each kept once made). A field is a number (y)
+   *  or a pair [x, y].
+   *  trace(f, px, py, lam?, i?): the ray from pupil point (px, py), its state at the start and after each surface it
+   *    reaches ({ p, u, n, L, loc }; loc: where it hit that surface, in its own x, y); with i, only the state after surface
+   *    i (null if lost before).
+   *  plane(j, s, f, px, py, lam?): the ray on the plane s mm along axis segment j (0: pupil to the first surface; k: after
+   *    surface k − 1), across the axis: { x, y, dx, dy, dz, index, L }, direction cosines in the plane's own x, y axes (as
+   *    toPlane measures positions); null if lost before it. */
+  function rayAccess(rows) {
+    const S = Optics.build(rows);
+    const AX = [{ p: [0, 0, 0], u: [0, 0, 1] }, ...S.map(s => ({ p: s.P, u: s.uOut }))];
+    const lam0 = rows[0].lam ?? 0.55; // (as build: what the optics are placed by)
+    const at = new Map();
+    const Sl = l => {
+      if (l == null || l === lam0) return S;
+      if (!at.has(l)) at.set(l, atWavelength(S, rows, l, lam0));
+      return at.get(l);
+    };
+    const ray = (f, px, py, l) => [start(px, py, f, S.beam), ...trace(Sl(l), px, py, f)];
+    const state = q => q && { p: q.p, u: q.u, n: q.n, L: q.L, loc: q.loc ?? null };
+    return {
+      S,
+      trace: (f, px, py, l, i) => {
+        const r = ray(f, px, py, l);
+        return i == null ? r.map(state) : (state(r[i + 1]) ?? null);
+      },
+      plane: (j, s, f, px, py, l) => {
+        const r = ray(f, px, py, l);
+        if (!(j >= 0 && r.length > j)) return null;
+        const u = AX[j].u;
+        const [ex, ey] = axesAcross(u) ?? [
+          [1, 0, 0],
+          [0, u[2], -u[1]],
+        ];
+        const [q] = toPlane(
+          [r[j]],
+          add(AX[j].p, u, s),
+          u,
+        );
+        return {
+          x: q.xy[0],
+          y: q.xy[1],
+          dx: dot(q.u, ex),
+          dy: dot(q.u, ey),
+          dz: dot(q.u, u),
+          index: q.n,
+          L: q.L,
+        };
+      },
+    };
+  }
+
   Object.assign(Optics, {
+    rayAccess,
     partsFrom,
     spot,
     na,

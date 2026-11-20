@@ -233,3 +233,144 @@ print(json.dumps(out))`;
     }
   },
 );
+
+// Scripts against the real tracer: CPython runs the script with a ctx whose trace/plane are answered, line by line, by a
+// Node child process on Optics.rayAccess (as the page's worker answers them).
+const RAYS = `
+const A = require(process.argv[1]).rayAccess(JSON.parse(process.argv[2]));
+const each = (px, py, one) => (Array.isArray(px) ? px.map((x, k) => one(x, py[k])) : one(px, py));
+require('readline').createInterface({ input: process.stdin }).on('line', l => {
+  const [op, ...a] = JSON.parse(l);
+  const out = op === 'plane'
+    ? each(a[3], a[4], (x, y) => A.plane(a[0], a[1], a[2], x, y, a[5]))
+    : each(a[1], a[2], (x, y) => A.trace(a[0], x, y, a[3], a[4]));
+  process.stdout.write(JSON.stringify(out ?? null) + '\\n');
+});`;
+const BRIDGE = `
+import json, subprocess, sys
+exec(open(sys.argv[1]).read())
+_l = lambda v: v.tolist() if hasattr(v, "tolist") else v
+class Ctx(dict):
+    def _ask(self, *a):
+        self._p.stdin.write(json.dumps([_l(v) for v in a]) + "\\n"); self._p.stdin.flush()
+        return json.loads(self._p.stdout.readline())
+    def plane(self, seg, s, field, px, py, wavelength_um=None):
+        return self._ask("plane", seg, s, field, px, py, wavelength_um)
+    def trace(self, field, px, py, wavelength_um=None, surface=None):
+        return self._ask("trace", field, px, py, wavelength_um, surface)
+def ctx_for(rows, ctx):
+    c = Ctx(ctx)
+    c._p = subprocess.Popen(["node", "-e", sys.argv[2], sys.argv[3], json.dumps(rows)], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True)
+    return c`;
+
+test('rayAccess: rays at another wavelength go through the same optics as atWavelength’s; one surface’s state; batches in the worker', () => {
+  const O = require('../src/engine');
+  const rows = [
+    { R: 0, t: 50, ap: 5, lam: 0.5 },
+    { name: 'G', type: 'mirror', R: 0, k: 0, d: 0, tilt: 10, t: 100, n: 1, ap: 0, lines: 600, order: 1 },
+    { name: 'L', type: 'paraxial', R: 0, k: 0, d: 0, tilt: 0, t: 200, n: 1, ap: 0, f: 200 },
+    { name: 'D', type: 'refract', R: 0, k: 0, d: 0, tilt: 0, t: 0, n: 1, ap: 0 },
+  ];
+  const A = O.rayAccess(rows);
+  const S = O.build(rows);
+  const Sl = O.atWavelength(S, rows, 0.6, 0.5);
+  const want = O.trace(Sl, 1, 2, 0.1);
+  const got = A.trace(0.1, 1, 2, 0.6);
+  assert.equal(got.length, want.length + 1); // (the start too)
+  got.slice(1).forEach((q, k) => assert.deepEqual([q.p, q.u, q.loc], [want[k].p, want[k].u, want[k].loc]));
+  assert.deepEqual(A.trace(0.1, 1, 2, 0.6, 2), got[3]);
+  assert.deepEqual(A.trace(0.1, 1, 2, null, 2).p, O.trace(S, 1, 2, 0.1)[2].p); // (no wavelength: the primary)
+  const q = A.plane(3, 0, 0, 0, 0, 0.6); // on the detector plane: the chief ray walks f tan Δβ along y
+  const dB = Math.asin(0.36 - Math.sin(Math.PI / 18)) - Math.asin(0.3 - Math.sin(Math.PI / 18));
+  near(Math.abs(q.y), 200 * Math.tan(dB), 1e-9);
+  near(q.x, 0, 1e-12);
+  assert.equal(A.plane(3, 0, 0, 0, 0, 3), null); // (no such order: lost)
+  // the worker hands batches to the same calls (and its bootstrap gives Python the wavelength and surface arguments)
+  const ext = fs.readFileSync(path.join(root, 'src/app/extensions.js'), 'utf8');
+  assert.match(ext, /Optics\.rayAccess\(rows\)/);
+  assert.match(ext, /def trace\(self, field, px, py, wavelength_um=None, surface=None\)/);
+  assert.match(ext, /def plane\(self, segment, s, field, px, py, wavelength_um=None\)/);
+});
+
+test(
+  'Resolving power: a perfect grating spectrograph is diffraction limited at R ≈ m N; defocused, the geometric line sets it',
+  { skip: spawnSync('python3', ['--version']).status !== 0 && 'python3 not found' },
+  () => {
+    // collimated beam (a = 5 mm) on a 600 lines/mm grating at 10°, an ideal lens f = 200 mm 100 mm on, the detector at its
+    // focus (+ δ): the beam leaves the grating 2a cos β / cos α wide along the dispersion, the dispersion is f m G / cos β
+    const a = 5;
+    const G = 600;
+    const f = 200;
+    const rows = d => [
+      { R: 0, t: 50, ap: a, lam: 0.5 },
+      { name: 'G', type: 'mirror', R: 0, k: 0, d: 0, tilt: 10, t: 100, n: 1, ap: 0, lines: G, order: 1 },
+      { name: 'L', type: 'paraxial', R: 0, k: 0, d: 0, tilt: 0, t: f + d, n: 1, ap: 0, f },
+      { name: 'D', type: 'refract', R: 0, k: 0, d: 0, tilt: 0, t: 0, n: 1, ap: 0 },
+    ];
+    const py = `${BRIDGE}
+surfs = [{"name": "G", "lines": 600, "order": 1}, {"name": "L", "lines": 0}, {"name": "D", "lines": 0}]
+base = {"fields": [0], "field_unit": "deg", "wavelength_um": 0.5, "wavelengths_um": [0.5, 0.45, 0.55],
+        "pupil": {"semi_diameter": ${a}, "beam_R": 0}, "surfaces": surfs}
+out = []
+for d, kind, params in ((0, "surface", {}), (0, "beam", {"lmin": 0.4, "lmax": 0.6, "samples": 5}),
+                        (2, "beam", {"diffraction": False}), (2, "beam", {"diffraction": False, "width": "2.355 × RMS"}),
+                        (0, "beam", {"diffraction": False}), (0, "beam", {})):
+    rows = json.loads(sys.argv[4])[str(d)]
+    tgt = {"kind": kind, "surface": 2 if kind == "surface" else None, "segment": 2, "s": ${f} + d}
+    c = ctx_for(rows, {**base, "target": tgt, "params": params})
+    out.append(run(c))
+    c._p.kill()
+c = ctx_for(json.loads(sys.argv[4])["0"], {**base, "target": {"kind": "beam", "segment": 0, "s": 10}, "params": {}})
+out.append(run(c))                                    # before the grating: nothing to measure
+c._p.kill()
+print(json.dumps(out))`;
+    const r = spawnSync(
+      'python3',
+      [
+        '-c',
+        py,
+        path.join(root, 'extensions/resolving_power.py'),
+        RAYS,
+        path.join(root, 'src/engine'),
+        JSON.stringify({ 0: rows(0), 2: rows(2) }),
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(r.status, 0, r.stderr);
+    const [surface, beam, defocus, rms, perfect, same, before] = JSON.parse(r.stdout);
+    const cosA = Math.cos(Math.PI / 18);
+    const sinB = 0.3 - Math.sin(Math.PI / 18);
+    const cosB = Math.sqrt(1 - sinB ** 2);
+    const mN = (G * 2 * a) / cosA;
+    const Rd = mN / (2 * 0.5008); // R = D · NA / (0.5008): λ cancels
+    // on the detector (surface) and on the plane at it (beam): diffraction limited, R ≈ m N, across the range
+    near(surface.values['R at the primary wavelength'], Rd, 2e-3 * Rd);
+    near(beam.values['R at the primary wavelength'], Rd, 2e-3 * Rd);
+    near(surface.values['dispersion (nm/mm)'], (1e3 * cosB) / (f * G * 1e-3), 1e-6);
+    assert.deepEqual(beam.series[0].x, [0.4, 0.45, 0.5, 0.55, 0.6]);
+    beam.series[0].y.forEach(y => near(y, Rd, 0.02 * Rd));
+    near(surface.series[0].x[0], 0.45, 1e-12);
+    near(surface.series[0].x.at(-1), 0.55, 1e-12);
+    assert.equal(surface.series[0].x.length, 21);
+    same.series[0].y.forEach((y, k) => near(y, surface.series[0].y[k], 1e-4 * y)); // (an untilted detector: its plane; up to binning)
+    // defocused by δ, geometric only: the line is the beam's section, ρ = h δ / f along the dispersion (h = a cos β / cos α):
+    // a uniform ellipse seen edge on, FWHM √3 ρ, RMS ρ/2. The chief ray walks (f + δ (f − 100)/f) tan Δβ.
+    const d = 2;
+    const rho = ((a * cosB) / cosA) * (d / f);
+    const D = ((f + (d * (f - 100)) / f) * G * 1e-3) / cosB; // mm/µm
+    near(defocus.values['R at the primary wavelength'], (0.5 * D) / (Math.sqrt(3) * rho), 0.015 * ((0.5 * D) / (Math.sqrt(3) * rho)));
+    near(rms.values['R at the primary wavelength'], (0.5 * D) / (2.3548 * (rho / 2)), 5e-3 * ((0.5 * D) / (1.1774 * rho)));
+    // perfect and geometric only: no width to measure
+    assert.equal(perfect.series, undefined);
+    assert.match(perfect.notes[0], /^A perfect image has no geometric width/);
+    assert.match(before.notes[0], /No grating before this plane/);
+  },
+);
+
+test('Pyodide comes from its full distribution, where the packages a script imports (numpy, …) are', () => {
+  // (the npm package has only the core: a package fetched from there is a 404 page, which fails its lock-file hash)
+  const ext = fs.readFileSync(path.join(root, 'src/app/extensions.js'), 'utf8');
+  const base = ext.match(/^const PYODIDE = '([^']+)'/m)?.[1];
+  assert.match(base, /^https:\/\/cdn\.jsdelivr\.net\/pyodide\/v[\d.]+\/full\/$/);
+});
