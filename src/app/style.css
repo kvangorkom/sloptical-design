@@ -1195,6 +1195,18 @@ td {
   gap: 6px;
   align-items: center;
 }
+#grooveRow {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 12px;
+}
+#grooveRow[hidden] {
+  display: none;
+}
+#groove {
+  width: 8ch;
+}
 #solveBar {
   display: flex;
   gap: 6px;
@@ -1323,6 +1335,9 @@ td.foc button.off {
   gap: 8px;
   align-items: center;
 }
+#asph .aR select {
+  margin-left: 4px;
+}
 #asph .lkS:empty {
   display: none;
 }
@@ -1351,6 +1366,15 @@ td.foc button.off {
 #shapeBar b {
   font-weight: 600;
   margin-right: 2px;
+}
+#shapeBar .d3 {
+  font: 600 11px var(--ui);
+  padding: 2px 7px;
+}
+#shapeBar .d3[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--panel);
 }
 #drawM svg {
   display: block;
@@ -1629,4 +1653,8 @@ tbody tr[draggable] td.idx {
 }
 tbody tr.drop td {
   box-shadow: inset 0 -2px 0 var(--accent);
+}
+#asph .aL {
+  flex-wrap: wrap;
+  gap: 2px 8px;
 }

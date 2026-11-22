@@ -24,6 +24,15 @@
 //                       and meets the next (B), the same rays round its edge (world points; null for a ray lost), drawn
 //                       faded as the cones are. With `only` (no `at`, `p` or `rot`).
 // A shape whose row is missing from the configuration shown isn't drawn.
+//
+// The flat shapes sketched in the x view (rect, circle, line: src/app/shapes.js, in the y–z plane) can be made 3D with these,
+// all in the world (sketchWire):
+//     t        depth along x (mm), centred on x: a rectangle becomes a box, a circle a cylinder (its axis along x), a line a
+//              panel; 0 keeps it a face, which the turns below can still take out of the plane
+//     x        its centre's x (default 0)
+//     ry, rz   turns (degrees, right-handed) about its own height axis (y: a door swinging) and then its own width axis (z: a
+//              hatch tipping), both before the in-plane angle (a rectangle's `a`, a line's direction): turning in the plane
+//              then turns its silhouette from the side rigidly, as for a flat shape
 
 (function engineShapes(Optics) {
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(engineShapes)); // (extensions' worker rebuilds the engine from these)
@@ -122,6 +131,82 @@
     return { c, pts: [...A, ...B], edges };
   }
 
+  /** Whether a sketched shape (rect, circle, line) is made 3D (has a depth `t`, even 0). */
+  const is3 = sh => ['rect', 'circle', 'line'].includes(sh?.type) && Number.isFinite(sh.t);
+
+  /** Rotation for a sketched shape made 3D (columns: its own depth, height and width axes in the world): Rx(−a) · Ry(ry) ·
+   *  Rz(rz), a its in-plane angle (counter-clockwise from the side, z toward y). */
+  function sketchTurn(a, ry = 0, rz = 0) {
+    const R = (k, deg) => {
+      const t = (deg * Math.PI) / 180;
+      const [c, s] = [Math.cos(t), Math.sin(t)];
+      return [
+        [
+          [1, 0, 0],
+          [0, c, -s],
+          [0, s, c],
+        ],
+        [
+          [c, 0, s],
+          [0, 1, 0],
+          [-s, 0, c],
+        ],
+        [
+          [c, -s, 0],
+          [s, c, 0],
+          [0, 0, 1],
+        ],
+      ][k];
+    };
+    const mul = (A, B) => A.map(r => [0, 1, 2].map(j => r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j]));
+    return mul(R(0, -a), mul(R(1, ry), R(2, rz)));
+  }
+
+  /** A sketched shape made 3D as world geometry, { c, pts, edges } as shapeWire gives (a face's outline when its depth is 0),
+   *  or null when it is flat (no `t`). A line's centre is its middle; its width axis runs from its start to its end. */
+  function sketchWire(sh) {
+    if (!is3(sh)) return null;
+    const line = sh.type === 'line';
+    const a = line ? (Math.atan2(sh.y2 - sh.y, sh.z2 - sh.z) * 180) / Math.PI : sh.a || 0;
+    const c = [sh.x ?? 0, line ? (sh.y + sh.y2) / 2 : sh.y, line ? (sh.z + sh.z2) / 2 : sh.z];
+    const M = sketchTurn(a, sh.ry, sh.rz);
+    const W = q => [0, 1, 2].map(m => c[m] + M[m][0] * q[0] + M[m][1] * q[1] + M[m][2] * q[2]);
+    const N = 48;
+    let face; // its outline at depth u (local [x, y, z]), and whether it closes
+    if (sh.type === 'rect') {
+      const [w, h] = [sh.w / 2, sh.h / 2];
+      face = u => [
+        [u, -h, -w],
+        [u, -h, w],
+        [u, h, w],
+        [u, h, -w],
+      ];
+    } else if (sh.type === 'circle') {
+      const r = sh.d / 2;
+      face = u =>
+        Array.from({ length: N }, (_, k) => [
+          u,
+          r * Math.sin((2 * Math.PI * k) / N),
+          r * Math.cos((2 * Math.PI * k) / N),
+        ]);
+    } else {
+      const L = Math.hypot(sh.z2 - sh.z, sh.y2 - sh.y) / 2;
+      face = u => [
+        [u, 0, -L],
+        [u, 0, L],
+      ];
+    }
+    const loop = F => (F.length > 2 ? F.map((q, k) => [q, F[(k + 1) % F.length]]) : [[F[0], F[1]]]);
+    if (!(sh.t > 0)) {
+      const F = face(0).map(W);
+      return { c, pts: F, edges: loop(F) };
+    }
+    const A = face(-sh.t / 2).map(W);
+    const B = face(sh.t / 2).map(W);
+    const joins = sh.type === 'circle' ? [0, N / 4, N / 2, (3 * N) / 4] : A.map((_, k) => k);
+    return { c, pts: [...A, ...B], edges: [...loop(A), ...loop(B), ...joins.map(k => [A[k], B[k]])] };
+  }
+
   /** A part's surfaces ({ s, y0, y1 }, world) in configuration cfg (an id; null: any), or none. */
   const partSurfaces = (sh, cfg = null) => (isPart(sh) && inConfig(sh, cfg) ? (sh.surfaces ?? []) : []);
 
@@ -143,6 +228,18 @@
     return [...lo.slice(0, -1), ...hi.slice(0, -1)];
   }
 
-  Object.assign(Optics, { isSolid, isPart, isBeam, partSurfaces, inConfig, shapeFrame, shapeWire, hull2 });
+  Object.assign(Optics, {
+    isSolid,
+    isPart,
+    isBeam,
+    is3,
+    partSurfaces,
+    inConfig,
+    shapeFrame,
+    shapeWire,
+    sketchTurn,
+    sketchWire,
+    hull2,
+  });
   if (typeof module === 'object') module.exports = Optics;
 })(typeof module === 'object' ? require('./configs.js') : globalThis.Optics);

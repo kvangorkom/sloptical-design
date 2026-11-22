@@ -219,6 +219,7 @@
           for (const cc of C.list) if (cc.solved?.[r.id]) put(cc.solved, r.id, k, undefined); // a typed value replaces solved ones
         }
       }
+      if ((o.oa === 'angle') !== (r.oa === 'angle') && !variesByConfig(sys, r.id, 'oa')) offAxisOthers(sys, before, r);
     });
 
     // deleted rows: out of the pool; every other configuration that had one closes its gap too
@@ -235,6 +236,37 @@
 
     forkDistances(sys);
     return sys;
+  }
+
+  /** Row r's off-axis, now given the other way (height or normal angle, Optics.offAxisAs), in the active configuration:
+   *  writeBack shares its mode, so every other configuration that has it converts its own off-axis value (each by its R
+   *  and k as they were: before, every configuration's rows ahead of the edit), wherever that is held — its own values,
+   *  what its locks solved, or the pool (then by setIn: d varies by configuration when its value differs). Else an angle
+   *  would be read as a height there, and its locks would solve again from that. A configuration that can't take the
+   *  mode (no height past 90°, say) keeps its own. Mutates sys. */
+  function offAxisOthers(sys, before, r) {
+    const C = sys.configs;
+    const mode = r.oa === 'angle' ? 'angle' : 'height';
+    const conv = (q, d) => {
+      const x = { ...clone(q), d };
+      return Optics.offAxisAs([x], 0, mode) ? x.d : NaN;
+    };
+    for (const ci of configsOf(sys, r.id)) {
+      const q = before[ci].find(x => x.id === r.id);
+      if (ci === C.active || !q) continue;
+      const c = C.list[ci];
+      const v = conv(q, q.d);
+      if (!isFinite(v)) {
+        put((c.set ??= {}), r.id, 'oa', q.oa, true); // (kept as it was: the mode varies by configuration)
+        continue;
+      }
+      if (c.solved?.[r.id] && 'd' in c.solved[r.id]) {
+        const w = conv(q, c.solved[r.id].d); // (hidden by its own value, if it has one: converted all the same)
+        put(c.solved, r.id, 'd', isFinite(w) ? w : undefined);
+      }
+      if (c.set?.[r.id] && 'd' in c.set[r.id]) put(c.set, r.id, 'd', v);
+      else if (!(c.solved?.[r.id] && 'd' in c.solved[r.id])) setIn(sys, ci, r.id, 'd', v);
+    }
   }
 
   /** Start configurations (the design becomes configuration 1) and add one: a copy of the active configuration, made active.

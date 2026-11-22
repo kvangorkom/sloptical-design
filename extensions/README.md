@@ -22,10 +22,11 @@ A script defines:
 | `DESCRIPTION` | no | A tooltip and a line in the Extensions list. |
 | `TARGETS` | no | `["beam", "surface"]` (the default), or just one: which popups get the tab. `["export"]` makes it an export instead (below). |
 | `AFTER` | no | A surface type, as the table's Type column names it (e.g. `"grating"`): the tab shows only on planes after such a surface. |
-| `PARAMS` | no | Settings shown above the plot, e.g. `{"optic": {"label": "from", "type": "surface", "default": "previous"}}`. Types: `surface` (an optic's index, or `"previous"`; add `"pupil": True` to offer the entrance pupil too, as `"pupil"`), `number`, `choice` (with `options`), `bool`. An optional `title` is the setting's tooltip. |
+| `PARAMS` | no | Settings shown above the plot, e.g. `{"optic": {"label": "from", "type": "surface", "default": "previous"}}`. Types: `surface` (an optic's index, or `"previous"`; add `"pupil": True` to offer the entrance pupil too, as `"pupil"`), `number`, `choice` (with `options`), `bool`. An optional `title` is the setting's tooltip. `{spot_unit}` in a `label` or `title` shows the spot sizes' unit (`ctx["spot_unit"]`). |
 
 `ctx` is a dict. Lengths are in mm, angles in degrees, and positions `[y, z]` are in the layout's frame (pupil at the origin, the axis starting along +z):
 - **`wavelength_um`, `wavelengths_um`, `fields`, `field_unit`:** the primary wavelength, every wavelength (the primary first), the fields, and their unit, `"deg"` or `"mm"` (source heights).
+- **`spot_unit`:** the unit spot sizes are shown in (File ▸ Options ▸ Units): `"deg"`, `"arcmin"`, `"arcsec"` or `"rad"` (an angle on the sky, through the plate scale; only with fields as angles), else `"mm"`, `"um"` or `"m"`.
 - **`pupil`:** `semi_diameter` and `beam_R`, the incoming beam's radius of curvature (0 = collimated).
 - **`surfaces`:** one per surface:
   - `index`, `name`, `type`

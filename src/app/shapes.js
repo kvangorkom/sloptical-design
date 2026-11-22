@@ -4,21 +4,38 @@
 // src/engine/shapes.js): drawn as their silhouette and edges from any side, with their name; not picked or edited here. And
 // parts of the instrument off the light path ({type: 'part'}, its surfaces placed in the world): drawn faded, as the optics. A selected rectangle or line has a rotation handle (a round knob
 // off the middle of its lower edge, or beside a line's middle) that turns it about its centre; Shift turns in 15° steps.
+// The bar's 3D button makes a sketched shape 3D (Optics.sketchWire): a depth t along x (a box, a cylinder, a panel), its x, and
+// turns ry, rz out of the plane; drawn as a solid from any side. Turned out of the plane, it keeps only its rotation knob.
 const SH = {
   /** A point at local (u along the width, v along the height) of a rectangle rotated by its angle about its centre. */
   at: (sh, u, v) => {
     const t = ((sh.a || 0) * Math.PI) / 180;
     const c = Math.cos(t);
     const s = Math.sin(t);
-    return [0, sh.y + u * s + v * c, sh.z + u * c - v * s];
+    return [sh.x ?? 0, sh.y + u * s + v * c, sh.z + u * c - v * s];
   },
+  /** Drawn as a solid (silhouette and edges): a script's box or cylinder, or a sketched shape made 3D. */
+  solid: sh => Optics.isSolid(sh) || Optics.is3(sh),
+  /** Turned out of the plane: its size isn't dragged in the x view. */
+  tilted: sh => Optics.is3(sh) && !!(sh.ry || sh.rz),
   outline: sh =>
+    Optics.is3(sh)
+      ? Optics.sketchWire(sh).pts
+      : Optics.isSolid(sh)
+        ? (SH.wire(sh)?.pts ?? [])
+        : SH.flat(sh),
+  /** Its outline on screen through proj (X, or a figure's M), { P, closed }: a solid's silhouette, else the outline. */
+  drawn: (sh, proj) => {
+    if (!SH.solid(sh)) return { P: SH.outline(sh).map(proj), closed: sh.type !== 'line' && !Optics.isPart(sh) };
+    const P = Optics.hull2(SH.outline(sh).map(proj));
+    return { P, closed: P.length > 2 };
+  },
+  /** A sketched shape's own outline in its plane (x = its x), as dragged in the x view. */
+  flat: sh =>
     Optics.isBeam(sh)
       ? [] // (light: not an outline to frame or measure)
       : Optics.isPart(sh)
       ? SH.partSurfaces(sh).flatMap(({ s, y0, y1 }) => Optics.profile(s, y0, y1))
-      : Optics.isSolid(sh)
-      ? (SH.wire(sh)?.pts ?? [])
       : sh.type === 'rect'
         ? [
             [-1, -1],
@@ -28,19 +45,24 @@ const SH = {
           ].map(([a, b]) => SH.at(sh, (a * sh.w) / 2, (b * sh.h) / 2))
         : sh.type === 'circle'
           ? Array.from({ length: 72 }, (_, i) => [
-              0,
+              sh.x ?? 0,
               sh.y + (sh.d / 2) * Math.sin((i * Math.PI) / 36),
               sh.z + (sh.d / 2) * Math.cos((i * Math.PI) / 36),
             ])
           : [
-              [0, sh.y, sh.z],
-              [0, sh.y2, sh.z2],
+              [sh.x ?? 0, sh.y, sh.z],
+              [sh.x ?? 0, sh.y2, sh.z2],
             ],
-  /** A solid (box, cylinder) in the configuration shown: { c, pts, edges } in the world, or null when it isn't shown. */
-  wire: sh => Optics.shapeWire(sh, sys.rows, S, sys.configs?.list?.[sys.configs.active]?.id ?? null),
+  /** A solid (box, cylinder; or a sketched shape made 3D) in the configuration shown: { c, pts, edges } in the world, or null
+   *  when it isn't shown. */
+  wire: sh =>
+    Optics.is3(sh)
+      ? Optics.sketchWire(sh)
+      : Optics.shapeWire(sh, sys.rows, S, sys.configs?.list?.[sys.configs.active]?.id ?? null),
   /** A part's surfaces in the configuration shown ({ s, y0, y1 }, world). */
   partSurfaces: sh => Optics.partSurfaces(sh, sys.configs?.list?.[sys.configs.active]?.id ?? null),
-  centre: sh => (sh.type === 'line' ? [0, (sh.y + sh.y2) / 2, (sh.z + sh.z2) / 2] : [0, sh.y, sh.z]),
+  centre: sh =>
+    sh.type === 'line' ? [sh.x ?? 0, (sh.y + sh.y2) / 2, (sh.z + sh.z2) / 2] : [sh.x ?? 0, sh.y, sh.z],
   /** The rotation knob (world): 22 px out from the middle of a rectangle's edge, or beside a line's middle, on the side lower
    *  on the screen (the size labels sit on the upper side); null for a circle. */
   knob: sh => {
@@ -52,11 +74,13 @@ const SH = {
     const [, cy, cz] = SH.centre(sh);
     const ny = (off * (sh.z2 - sh.z)) / L;
     const nz = (-off * (sh.y2 - sh.y)) / L;
-    return low([0, cy - ny, cz - nz], [0, cy + ny, cz + nz]);
+    const [cx] = SH.centre(sh);
+    return low([cx, cy - ny, cz - nz], [cx, cy + ny, cz + nz]);
   },
-  /** Drag handles: a rectangle's corners, a circle's rim or a line's ends, then the rotation knob (part 'rot'). */
+  /** Drag handles: a rectangle's corners, a circle's rim or a line's ends (none when turned out of the plane), then the
+   *  rotation knob (part 'rot'). */
   handles: sh => [
-    ...(sh.type === 'circle' ? [[0, sh.y, sh.z + sh.d / 2]] : SH.outline(sh)),
+    ...(SH.tilted(sh) ? [] : sh.type === 'circle' ? [[sh.x ?? 0, sh.y, sh.z + sh.d / 2]] : SH.flat(sh)),
     ...(SH.knob(sh) ? [SH.knob(sh)] : []),
   ],
   inside: (sh, [, y, z]) => {
@@ -70,6 +94,13 @@ const SH = {
     return Math.abs(u) <= sh.w / 2 && Math.abs(v) <= sh.h / 2;
   },
   name: { rect: 'Rectangle', circle: 'Circle', line: 'Line', box: 'Box', cylinder: 'Cylinder', part: 'Part', beam: 'Beam' },
+  /** A sketched shape made 3D, its sizes in one text: w × h × depth, Ø × depth, length × depth. */
+  dims: sh => {
+    const t = sh.t > 0 ? ` × ${nf(sh.t)}` : '';
+    if (sh.type === 'rect') return `${nf(sh.w)} × ${nf(sh.h)}${t} mm`;
+    if (sh.type === 'circle') return `Ø ${nf(sh.d)}${t} mm`;
+    return `${nf(shGet(sh, 'L'))}${t} mm`;
+  },
 };
 /** Another configuration's light (a `beam` shape), faded, as the cones are: each stretch filled between its stations (its
  *  cross-sections at the ends and between, so a focus between them narrows it), all in one fill (no darker overlaps). */
@@ -154,9 +185,7 @@ function drawShapes(g0, M, o, collect) {
   const texts = []; // each text: its spots to choose from, the usual one first ([p, align])
   const lab = (t, ...spots) =>
     texts.push({ t, spots: spots.map(s => (Array.isArray(s[0]) ? s : [s, 'center'])) });
-  const outlines = sys.shapes.map(sh =>
-    Optics.isSolid(sh) ? Optics.hull2(SH.outline(sh).map(M)) : SH.outline(sh).map(M),
-  );
+  const outlines = sys.shapes.map(sh => SH.drawn(sh, M).P);
   for (const sh of sys.shapes) if (Optics.isBeam(sh)) drawBeam(g, M, o, sh); // (another configuration's light: under the rest)
   for (const [n, sh] of sys.shapes.entries()) {
     const P = outlines[n];
@@ -173,24 +202,31 @@ function drawShapes(g0, M, o, collect) {
       }
       continue;
     }
-    if (Optics.isSolid(sh)) {
-      // a 3D envelope: its silhouette, filled, then its edges and its name (faded: as a part is)
-      if (P.length < 3) continue;
+    if (SH.solid(sh)) {
+      // a 3D envelope (or a sketched shape made 3D): its silhouette, filled, then its edges and its name or sizes (faded: as
+      // a part is). A 3D line without depth is just its edge.
+      const sk = Optics.is3(sh);
+      if (P.length < (sk ? 2 : 3)) continue;
       const gs = sh.faded && !collect ? fadePen(g, o.partAlpha ?? 0.45, null) : g;
-      gs.fill([P], {
-        color: roleFill(sh, o.shape),
-        stroke: roleLine(sh, o.shapeLine),
-        width: 0.7 * o.lw.optic,
-      });
+      if (P.length > 2)
+        gs.fill([P], {
+          color: roleFill(sh, o.shape),
+          stroke: roleLine(sh, o.shapeLine),
+          width: 0.7 * o.lw.optic,
+        });
       for (const [a, b] of SH.wire(sh).edges)
-        gs.line([M(a), M(b)], { color: roleLine(sh, o.shapeLine), width: 0.5 * o.lw.optic, alpha: 0.6 });
-      if (sh.name) {
+        gs.line([M(a), M(b)], {
+          color: roleLine(sh, o.shapeLine),
+          width: (P.length > 2 ? 0.5 : 0.8) * o.lw.optic,
+          alpha: P.length > 2 ? 0.6 : 1,
+        });
+      if (sk || sh.name) {
         const xs = P.map(p => p[0]);
         const ys = P.map(p => p[1]);
         const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
         const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
         lab(
-          sh.name,
+          sk ? SH.dims(sh) : sh.name,
           [cx, cy + 0.35 * fs],
           [cx, Math.min(...ys) - 0.4 * fs],
           [cx, Math.max(...ys) + 1.1 * fs],
@@ -284,7 +320,7 @@ function drawShapes(g0, M, o, collect) {
   const segsOf = (P, closed) =>
     (closed ? [...P, P[0]] : P).slice(1).map((q, k) => [(closed ? [...P, P[0]] : P)[k], q]);
   const shapeSegs = sys.shapes.flatMap((sh, n) =>
-    outlines[n].length > 1 ? segsOf(outlines[n], sh.type !== 'line' && !Optics.isPart(sh)) : [],
+    outlines[n].length > 1 ? segsOf(outlines[n], SH.drawn(sh, M).closed) : [],
   );
   const optSegs = o.place
     ? S.flatMap(s => segsOf((o.d3 ? [...(s.sl ?? []), ...rim3(s)] : s.prof).map(M), false))
@@ -333,7 +369,7 @@ function pickShape(mx, my) {
     const H = SH.handles(sel);
     const h = H.map(X).findIndex(([x, y]) => Math.hypot(x - mx, y - my) <= 7);
     if (h >= 0) return { k: shSel, part: SH.knob(sel) && h === H.length - 1 ? 'rot' : h };
-    if (SH.inside(sel, w)) return { k: shSel, part: 'body' };
+    if (Optics.is3(sel) ? inPoly(SH.drawn(sel, X).P, mx, my) : SH.inside(sel, w)) return { k: shSel, part: 'body' };
   }
   const seg = ([ax, ay], [bx, by]) => {
     const dx = bx - ax;
@@ -344,11 +380,18 @@ function pickShape(mx, my) {
   for (let k = sys.shapes.length - 1; k >= 0; k--) {
     const sh = sys.shapes[k];
     if (Optics.isSolid(sh) || Optics.isPart(sh) || Optics.isBeam(sh)) continue; // (scripts' envelopes, parts, beams: not edited here)
-    const P = SH.outline(sh).map(X);
-    const E = sh.type === 'line' ? P : [...P, P[0]];
+    const { P, closed } = SH.drawn(sh, X);
+    const E = closed ? [...P, P[0]] : P;
     if (E.some((p, i) => i && seg(E[i - 1], p) <= 6)) return { k, part: 'body' };
   }
   return null;
+}
+/** Whether screen point (x, y) is inside polygon P (even–odd). */
+function inPoly(P, x, y) {
+  let c = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++)
+    if (P[i][1] > y !== P[j][1] > y && x < ((P[j][0] - P[i][0]) * (y - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) c = !c;
+  return c;
 }
 /** Reshape during a drag from the shape as it was (sh0) with the pointer at world (z, y): 'new' (being drawn from o), 'body'
  *  (moved), or a handle index (a rectangle's corner against the opposite one, a circle's rim, a line's end). Shift: square, 15° steps. */
@@ -406,7 +449,7 @@ function reshape(sh, d, z, y, shift) {
     }
   } else if (sh.type === 'rect') {
     // a corner against the opposite one, in the rectangle's own frame
-    const [, oy2, oz2] = SH.outline(s0)[(d.part + 2) % 4];
+    const [, oy2, oz2] = SH.flat(s0)[(d.part + 2) % 4];
     const t = ((s0.a || 0) * Math.PI) / 180;
     const c = Math.cos(t);
     const sn = Math.sin(t);
@@ -472,6 +515,13 @@ const SHF = {
     ['y', 'y'],
   ],
 };
+/** A shape made 3D adds: its depth along x, its x, and turns out of the plane (about its own height, then width, axis). */
+const SHF3 = [
+  ['t', 'depth', 'Depth along x (0: a face)'],
+  ['x', 'x', 'Centre x'],
+  ['ry', 'tilt y °', 'Turn about its own height axis (y), out of the plane'],
+  ['rz', 'tilt z °', 'Then about its own width axis (z), out of the plane'],
+];
 const shGet = (sh, k) =>
   k === 'L'
     ? Math.hypot(sh.z2 - sh.z, sh.y2 - sh.y)
@@ -490,7 +540,22 @@ function shSet(sh, k, v) {
     return Object.assign(sh, { z2: sh.z + L * Math.cos(a), y2: sh.y + L * Math.sin(a) });
   }
   if (['w', 'h', 'd'].includes(k) && !(v > 0)) return;
+  if (k === 't' && !(v >= 0)) return;
   sh[k] = v;
+}
+/** Make a sketched shape 3D (a depth as its smaller size, or a quarter of a line's length) or flat again. */
+function toggle3(sh) {
+  commit();
+  if (Optics.is3(sh)) for (const k of ['t', 'x', 'ry', 'rz']) delete sh[k];
+  else
+    Object.assign(sh, {
+      t: +(sh.type === 'rect' ? Math.min(sh.w, sh.h) : sh.type === 'circle' ? sh.d / 2 : shGet(sh, 'L') / 4).toPrecision(2),
+      x: 0,
+      ry: 0,
+      rz: 0,
+    });
+  update();
+  commit();
 }
 function syncShapeBar() {
   const bar = $('shapeBar');
@@ -500,16 +565,18 @@ function syncShapeBar() {
     bar.dataset.k = '';
     return;
   }
-  if (bar.hidden || bar.dataset.k !== `${shSel}${sh.type}`) {
-    bar.dataset.k = `${shSel}${sh.type}`;
+  const d3 = Optics.is3(sh);
+  if (bar.hidden || bar.dataset.k !== `${shSel}${sh.type}${d3}`) {
+    bar.dataset.k = `${shSel}${sh.type}${d3}`;
     bar.innerHTML =
       `<b>${SH.name[sh.type]}</b>` +
-      SHF[sh.type]
+      [...SHF[sh.type], ...(d3 ? SHF3 : [])]
         .map(
-          ([k, l]) =>
-            `<label>${l} <input data-p="${k}" inputmode="decimal" aria-label="${SH.name[sh.type]} ${l}"></label>`,
+          ([k, l, tip]) =>
+            `<label${tip ? ` title="${tip}"` : ''}>${l} <input data-p="${k}" inputmode="decimal" aria-label="${SH.name[sh.type]} ${l}"></label>`,
         )
         .join('') +
+      `<button class="d3" data-d3 aria-pressed="${d3}" title="${d3 ? 'Make it flat again' : 'Extend it along x: a depth, and turns out of the plane'}">3D</button>` +
       `<button class="popX" data-x aria-label="Delete the shape" title="Delete (Del)">×</button>`;
   }
   bar.hidden = false;
@@ -526,6 +593,7 @@ $('shapeBar').oninput = e => {
 };
 $('shapeBar').onclick = e => {
   if (e.target.closest('[data-x]')) deleteShape();
+  else if (e.target.closest('[data-d3]') && sys.shapes[shSel]) toggle3(sys.shapes[shSel]);
 };
 $('shapeBar').onkeydown = e => {
   if (e.key === 'Enter') e.target.blur();

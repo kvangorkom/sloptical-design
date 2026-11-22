@@ -24,6 +24,8 @@
     secant,
     trace,
     atWavelength,
+    bandwidth,
+    fwhmKDE,
   } = Optics;
 
   /** Solves offered for rows[ri][k]: 'focus' (the beam converges on the next surface) and 'collim' (collimated output).
@@ -531,7 +533,8 @@
    *  lies on the hyperbola's branch about F2, the two pins swap (F1 is the focus nearer the vertex). The off-axis becomes a
    *  normal angle (oa 'angle'), so the segment can sit anywhere on an ellipse. From degenerate starts (a sphere, F1 = F2) this
    *  is what least squares can't do: the parent axis has to turn to wherever F2 goes. Returns false (nothing changed) when it
-   *  doesn't apply (a pivot, a refracting surface, a point at infinity or on P). */
+   *  doesn't apply (a pivot, a refracting surface, a point at infinity or on P, asphere terms or a toroid's Rx, which a
+   *  segment placed by angle would ignore: see offAxisAs). */
   function conjugateMirror(rows, ri) {
     const r = rows[ri];
     const L = r.lock;
@@ -540,6 +543,8 @@
     if (
       r.type !== 'mirror' ||
       r.pivot ||
+      asphA(r.asph) ||
+      typeof r.Rx === 'number' ||
       !L.f1 ||
       !L.f2 ||
       !['R', 'k', 'd', 'tilt', ...(three ? ['tiltY', 'clock'] : [])].every(k => vary.includes(k))
@@ -664,17 +669,36 @@
   }
 
   /** Asphere terms, a toroid's radius of rotation (and, with refocus, the distance into the last surface) that minimise
-   *  the RMS spot on the last surface over every field and wavelength, each about its own centroid (so a spectrum or
-   *  lateral colour is kept). Damped least squares (Levenberg–Marquardt) on hexapolar pupil rays. vary: [{ ri, p, rx }],
+   *  the spot on the last surface over every field and wavelength, each about its own centroid (so a spectrum or
+   *  lateral colour is kept). Damped least squares (Levenberg–Marquardt) on hexapolar pupil rays. The spot's size: `by`
+   *  'rms' (the default) or 'fwhm', `along` 'r' (round: the RMS radius, the default), 'x' or 'y' (the last surface's), or
+   *  'e', the dispersion (each bundle's: where its chief ray walks as λ changes, from λ ± 10⁻⁴ λ, held as it is at the
+   *  start; an error where it hardly walks). RMS along a direction: of the rays' spread along it; FWHM (along x, y or e
+   *  only): each bundle's line spread function's, as the Spot tab measures it (spotsVsLam's fw, without diffraction) but
+   *  smooth (fwhmKDE), the merit Σ FWHM², its bandwidth held through each step's derivatives. vary: [{ ri, p, rx }],
    *  row ri's terms of powers p (e.g. [3, 4, 5]; a toroid's are its y–z curve's), or { ri, n } its first n even ones
    *  (A4, A6, …); rx: its radius of rotation too (a toroid's: varied as the curvature 1/Rx, which passes through 0, flat
-   *  across). hold: the axis ray's path is kept (each varied surface's slope where it lands; see below), so the surfaces
+   *  across); ry: its radius R too (a toroid's y–z curve's, the curvature in y; as 1/R, likewise), not one a solve or a
+   *  lock owns. hold: the axis ray's path is kept (each varied surface's slope where it lands; see below), so the surfaces
    *  after, and the focal plane, don't move (with refocus, but along the beam). Rays lost at the start are left out; a step that loses one is refused. Leaves rows as they are; returns
-   *  { rows, before, after } (RMS radius, mm). */
+   *  { rows, before, after, along, by } (mm: the RMS radius or spread, or the FWHMs' RMS over the bundles). */
   function optimizeAsph(
     rows,
-    { vary, fields = [0], lambdas, lambda = 0.55, refocus = false, hold = false, iters = 60 },
+    {
+      vary,
+      fields = [0],
+      lambdas,
+      lambda = 0.55,
+      refocus = false,
+      hold = false,
+      iters = 60,
+      along = 'r',
+      by = 'rms',
+    },
   ) {
+    if (!['r', 'x', 'y', 'e'].includes(along)) throw new Error(`no direction '${along}'`);
+    if (by !== 'rms' && by !== 'fwhm') throw new Error(`no measure '${by}'`);
+    if (by === 'fwhm' && along === 'r') throw new Error('FWHM is along x, y or the dispersion');
     const R = structuredClone(rows);
     const S0 = build(R);
     if (S0.dp) throw new Error('not for a double pass');
@@ -692,6 +716,25 @@
       const Sl = atWavelength(S0, R, l, lambda);
       return P.filter(([x, y]) => trace(Sl, x, y, f).length === S0.length);
     });
+    // the direction each bundle is measured along (none: round)
+    const dir = bundles.map(({ f, l }, b) => {
+      if (along !== 'e') return { x: [1, 0], y: [0, 1] }[along] ?? null;
+      const c = [-1, 1].map(k => {
+        const Sk = atWavelength(S0, R, l * (1 + k * 1e-4), lambda);
+        const ch = trace(Sk, 0, 0, f);
+        if (ch.length === S0.length) return ch.at(-1).loc;
+        const q = keep[b]
+          .map(([x, y]) => trace(Sk, x, y, f))
+          .filter(t => t.length === S0.length)
+          .map(t => t.at(-1).loc);
+        return q.length && [0, 1].map(i => q.reduce((s, p) => s + p[i], 0) / q.length);
+      });
+      if (!c[0] || !c[1]) throw new Error('rays lost');
+      const D = [0, 1].map(i => (c[1][i] - c[0][i]) / (2e-4 * l)); // (mm/µm)
+      const m = Math.hypot(...D);
+      if (!(m > 1e-4)) throw new Error('no dispersion on the last surface to measure along');
+      return D.map(v => v / m);
+    });
     // each term scaled by its surface's beam radius, as the sag it adds there (so the steps are alike)
     const h = vary.map(({ ri }) => {
       const s = S0[ri - 1];
@@ -700,51 +743,69 @@
       );
       return Math.max(...rs.map(r => Math.hypot(r.loc[0], r.loc[1] + (s.seg ? 0 : s.d))), 1e-3);
     });
-    for (const { ri, rx } of vary) {
+    for (const { ri, rx, ry } of vary) {
       if (rx && typeof R[ri].Rx !== 'number') throw new Error(`surface ${ri} is not a toroid`);
+      if (ry && (R[ri].solve?.R || R[ri].lock?.vary?.includes('R')))
+        throw new Error(`the radius of surface ${ri} is solved or locked`);
       R[ri].asph = asphTerms(R[ri].asph); // (as { p: a })
     }
-    // each scaled as the sag it adds at the beam's edge there: aₚ hᵖ, and (1/Rx) h²
-    const keys = vary.flatMap(({ ri, p, n, rx }, v) => [
+    // each scaled as the sag it adds at the beam's edge there: aₚ hᵖ, and (1/Rx) h², (1/R) h²
+    const keys = vary.flatMap(({ ri, p, n, rx, ry }, v) => [
       ...(p ?? Array.from({ length: n ?? 0 }, (_, i) => 2 * i + 4)).map(p => ({ ri, p, sc: h[v] ** p })),
       ...(rx ? [{ ri, rx, sc: h[v] ** 2 }] : []),
+      ...(ry ? [{ ri, ry, sc: h[v] ** 2 }] : []),
     ]);
     // hold: each surface keeps its slope where the axis ray meets it (y = d, the segment's centre), so the ray takes the
     // same path and every surface after it (the focal plane among them) stays where it is; otherwise terms on an
     // off-axis segment tilt it there and re-aim everything after. Its lowest varied power q is solved from the others:
-    // Σ p aₚ |d|ᵖ⁻¹ kept as it was. (Its sag there, and a toroid's Rx, don't move the ray: the segment's centre is put on
-    // it, and across, in x, it has no slope.)
-    const dep = new Map(); // the solved key → { ks: the others, w: p → the slope per unit term, g: Σ to keep }
+    // the conic's slope (its R varied: c|d|/√(1 − (1+k)c²d²)) + Σ p aₚ |d|ᵖ⁻¹ kept as it was. (Its sag there, and a
+    // toroid's Rx, don't move the ray: the segment's centre is put on it, and across, in x, it has no slope.) With R varied
+    // but no terms, nothing can keep that slope: R is held too.
+    const dep = new Map(); // the solved key → { ks: the others, w: p → the slope per unit term, cs: the conic's, g: Σ to keep }
     if (hold)
       for (const { ri } of vary) {
         const d = Math.abs(S0[ri - 1].d);
-        const ks = keys.filter(k => k.ri === ri && !k.rx);
-        if (!d || !ks.length) continue;
+        const ks = keys.filter(k => k.ri === ri && k.p);
+        const ry = keys.some(k => k.ri === ri && k.ry);
+        if (!d || (!ks.length && !ry)) continue;
+        if (!ks.length)
+          throw new Error(
+            `keeping the focal plane holds the radius of surface ${ri}, off its axis, unless its terms vary too`,
+          );
         const q = ks.reduce((a, b) => (b.p < a.p ? b : a));
         const w = p => p * d ** (p - 1);
-        const g = ks.reduce((t, k) => t + w(k.p) * (R[ri].asph[k.p] ?? 0), 0);
-        dep.set(q, { ks: ks.filter(k => k !== q), w, g });
+        const cs = () => {
+          const c = ry && R[ri].R ? 1 / R[ri].R : 0;
+          return ry ? (c * d) / Math.sqrt(1 - (1 + (R[ri].k || 0)) * c * c * d * d) : 0;
+        };
+        const g = cs() + ks.reduce((t, k) => t + w(k.p) * (R[ri].asph[k.p] ?? 0), 0);
+        dep.set(q, { ks: ks.filter(k => k !== q), w, cs, g });
       }
     const free = keys.filter(k => !dep.has(k));
     const get = () => [
-      ...free.map(({ ri, p, rx, sc }) => (rx ? (R[ri].Rx ? 1 / R[ri].Rx : 0) : (R[ri].asph[p] ?? 0)) * sc),
+      ...free.map(
+        ({ ri, p, rx, ry, sc }) =>
+          (rx ? (R[ri].Rx ? 1 / R[ri].Rx : 0) : ry ? (R[ri].R ? 1 / R[ri].R : 0) : (R[ri].asph[p] ?? 0)) * sc,
+      ),
       ...(refocus ? [R[last].t] : []),
     ];
     const set = x => {
-      free.forEach(({ ri, p, rx, sc }, m) => {
-        if (!rx) return void (R[ri].asph[p] = x[m] / sc);
-        const cx = x[m] / sc;
-        R[ri].Rx = cx ? 1 / cx : 0;
+      free.forEach(({ ri, p, rx, ry, sc }, m) => {
+        if (!rx && !ry) return void (R[ri].asph[p] = x[m] / sc);
+        const cv = x[m] / sc;
+        R[ri][rx ? 'Rx' : 'R'] = cv ? 1 / cv : 0;
       });
-      for (const [q, { ks, w, g }] of dep)
-        R[q.ri].asph[q.p] = (g - ks.reduce((t, k) => t + w(k.p) * R[k.ri].asph[k.p], 0)) / w(q.p);
+      for (const [q, { ks, w, cs, g }] of dep)
+        R[q.ri].asph[q.p] = (g - cs() - ks.reduce((t, k) => t + w(k.p) * R[k.ri].asph[k.p], 0)) / w(q.p);
       if (refocus) R[last].t = x.at(-1);
     };
     // each field and wavelength about its own centroid: where a wavelength lands is the design's (a grating's spectrum,
     // lateral colour), not something for the terms to undo
-    const res = () => {
+    // kind: the measure (by); fwhm: bw, the bandwidths to use (held through a step's derivatives), else each bundle's own (out.bw)
+    const res = (bw, kind = by) => {
       const S = build(R);
       const out = [];
+      out.bw = [];
       for (let b = 0; b < bundles.length; b++) {
         const Sl = atWavelength(S, R, bundles[b].l, lambda);
         const pts = [];
@@ -754,56 +815,82 @@
           pts.push(r.at(-1).loc);
         }
         const c = [0, 1].map(k => pts.reduce((s, p) => s + p[k], 0) / pts.length);
-        pts.forEach(p => out.push(p[0] - c[0], p[1] - c[1]));
+        const v = dir[b];
+        if (!v) {
+          pts.forEach(p => out.push(p[0] - c[0], p[1] - c[1]));
+          continue;
+        }
+        const u = pts.map(p => (p[0] - c[0]) * v[0] + (p[1] - c[1]) * v[1]);
+        if (kind === 'rms') {
+          out.push(...u);
+          continue;
+        }
+        const s = bw ? bw[b] : bandwidth(u);
+        out.bw.push(s);
+        out.push(fwhmKDE(u, s));
       }
       return out;
     };
     const cost = r => (r ? r.reduce((s, v) => s + v * v, 0) : Infinity);
-    const rms = r => Math.sqrt((2 * cost(r)) / r.length);
+    const rms = r => Math.sqrt(((along === 'r' ? 2 : 1) * cost(r)) / r.length);
     let x = get();
-    let r = res();
-    if (!r) throw new Error('rays lost');
-    const before = rms(r);
-    let mu = 1e-3;
-    for (let it = 0; it < iters; it++) {
-      const d = 1e-6;
-      const J = x.map((_, m) => {
-        const x2 = x.slice();
-        x2[m] += d;
-        set(x2);
-        const r2 = res();
-        set(x);
-        return r2 ? r2.map((v, q) => (v - r[q]) / d) : r.map(() => 0);
-      });
-      const A = J.map(a => J.map(b => dot2(a, b)));
-      const g = J.map(a => dot2(a, r));
-      let ok = false;
-      while (mu < 1e12) {
-        const step = solveLin(
-          A.map((row, m) => row.map((v, q) => v + (m === q ? mu * (A[m][m] || 1) : 0))),
-          g.map(v => -v),
-        );
-        const xn = x.map((v, m) => v + step[m]);
-        set(xn);
-        const rn = res();
-        if (cost(rn) < cost(r)) {
-          ok = cost(r) - cost(rn) > 1e-12 * cost(r);
-          [x, r] = [xn, rn];
-          mu /= 3;
-          break;
+    const r0 = res();
+    if (!r0) throw new Error('rays lost');
+    const before = rms(r0);
+    // from x, one measure's damped least squares; leaves x, and the rows, at its minimum
+    const lm = kind => {
+      let r = res(null, kind);
+      let mu = 1e-3;
+      for (let it = 0; it < iters; it++) {
+        const d = 1e-6;
+        const bw = kind === 'fwhm' ? r.bw : null; // (held: the derivatives are the profile's, not the kernel's)
+        const J = x.map((_, m) => {
+          const x2 = x.slice();
+          x2[m] += d;
+          set(x2);
+          const r2 = res(bw, kind);
+          set(x);
+          return r2 ? r2.map((v, q) => (v - r[q]) / d) : r.map(() => 0);
+        });
+        const A = J.map(a => J.map(b => dot2(a, b)));
+        const g = J.map(a => dot2(a, r));
+        let ok = false;
+        while (mu < 1e12) {
+          const step = solveLin(
+            A.map((row, m) => row.map((v, q) => v + (m === q ? mu * (A[m][m] || 1) : 0))),
+            g.map(v => -v),
+          );
+          const xn = x.map((v, m) => v + step[m]);
+          set(xn);
+          const rn = res(null, kind);
+          if (cost(rn) < cost(r)) {
+            ok = cost(r) - cost(rn) > 1e-12 * cost(r);
+            [x, r] = [xn, rn];
+            mu /= 3;
+            break;
+          }
+          set(x);
+          mu *= 4;
         }
-        set(x);
-        mu *= 4;
+        if (!ok) break;
       }
-      if (!ok) break;
+      set(x);
+    };
+    // FWHM: few residuals (one a bundle) on a rough landscape; from the RMS spread's minimum along the same direction when
+    // that is narrower already (a good start, where the profile's core is), then on the FWHMs themselves
+    if (by === 'fwhm') {
+      const x0 = x;
+      lm('rms');
+      if (!(cost(res()) < cost(r0))) set((x = x0));
     }
-    set(x);
+    lm(by);
+    const r = res();
     for (const { ri } of vary) {
       const q = R[ri];
       q.asph = asphRow(asphA(q.asph)); // (no zero terms)
       if (!q.asph) delete q.asph;
     }
-    return { rows: R, before, after: rms(r) };
+    return { rows: R, before, after: rms(r), along, by };
   }
   /** Solve the small dense system M x = b (Gaussian elimination, partial pivoting). */
   function solveLin(M, b) {

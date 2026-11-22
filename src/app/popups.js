@@ -236,6 +236,8 @@ function renderPop(p, sub) {
   if (!sub && on && !p.mode) p.mode = mode; // pinned or docked: keeps its tab from then on
   if (mode.startsWith('ext:') && !extFor(surf, surf ? i : t.j).some(e => 'ext:' + e.id === mode))
     mode = 'footprint'; // extension removed (or not for this plane)
+  const sagOn = surf && !back && sagFor(i); // (the Sag tab: an aspheric surface's own)
+  if (mode === 'sag' && !sagOn) mode = 'footprint';
   // (another configuration's rays laid on the active one's plot: in the frame of its surface, sub.on, or on its probe
   // plane, sub.plane)
   const xyOf = q => (sub?.on ? Optics.locOn(sub.on, q.p) : q.loc);
@@ -388,11 +390,13 @@ function renderPop(p, sub) {
       .forEach(b => b.setAttribute('aria-pressed', b.dataset.m === mode));
     q('.popE').hidden = !mode.startsWith('ext:');
     q('.popL').hidden = !(mode === 'spot' && on && !back); // (spot size against wavelength: its settings)
+    q('.popG').hidden = mode !== 'sag'; // (the Sag tab's settings)
+    q('.popM [data-m="sag"]').hidden = !sagOn;
     const chips = q('.popF');
     const fChips = F.length > 1;
     const lChips = LsU.length > 1 && (mode === 'spot' || mode === 'wfe');
     const cChips = !!C;
-    chips.hidden = !on || values || mode.startsWith('ext:') || !(fChips || lChips || cChips);
+    chips.hidden = !on || values || mode === 'sag' || mode.startsWith('ext:') || !(fChips || lChips || cChips);
     if (!chips.hidden)
       chips.innerHTML =
         (cChips
@@ -416,6 +420,12 @@ function renderPop(p, sub) {
             ).join('')
           : '');
     if (values) {
+      p.el.hidden = false;
+      p.el.classList.toggle('pinned', on);
+      return place(p);
+    }
+    if (mode === 'sag') {
+      renderSag(p, i);
       p.el.hidden = false;
       p.el.classList.toggle('pinned', on);
       return place(p);

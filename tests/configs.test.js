@@ -183,6 +183,113 @@ describe('configurations', () => {
     assert.ok(sys.rows.every(r => r.id === undefined));
   });
 
+  test('off-axis as height or angle: every configuration converts its own value, so none of them moves', () => {
+    const geo = (sys, ci) => O.build(O.configRows(sys, ci)).flatMap(s => [...s.V, ...s.ez]);
+    const still = (a, b, msg) => assert.ok(a.every((v, i) => Math.abs(v - b[i]) < 1e-9), msg);
+    // an ellipsoid by normal angle, its off-axis solved by its lock in each configuration (the 2nd's own `solved`)
+    const sys = {
+      fields: [0],
+      rows: [
+        { R: 0, t: 300, ap: 25 },
+        mirror({ name: 'OAP', R: -1000, k: -1, d: 150, t: 511.25, solve: { t: { type: 'focus' } } }),
+        { ...DEF, name: 'Focus', t: 511.25 },
+        mirror({
+          name: 'Ellipsoid',
+          ...{ R: -610.10848, k: -0.069424633, oa: 'angle', d: 34.257883, tilt: -42.787518, t: 800 },
+          lock: { f1: { at: 'in' }, f2: { at: 'pt', p: [-299.96841, 122.5] }, vary: ['R', 'k', 'd', 'tilt'] },
+        }),
+        { ...DEF, name: 'Image' },
+      ],
+    };
+    O.applySolves(sys.rows);
+    O.addConfig(sys);
+    O.setIn(sys, 1, sys.rows[1].id, 'd', 140); // (the 2nd configuration's OAP off-axis by less: its lock solves its own d)
+    for (const ci of [1, 0]) {
+      O.setActive(sys, ci);
+      O.applySolves(sys.rows);
+      O.writeBack(sys);
+    }
+    assert.ok('d' in sys.configs.list[1].solved[sys.rows[3].id]);
+    const before = [0, 1].map(ci => geo(sys, ci));
+    const check = msg => {
+      for (const ci of [0, 1]) {
+        still(geo(sys, ci), before[ci], `${msg}: configuration ${ci + 1} stays put`);
+        const R = O.configRows(sys, ci);
+        O.applySolves(R);
+        still(O.build(R).flatMap(s => [...s.V, ...s.ez]), before[ci], `${msg}: and its lock holds it there`);
+      }
+    };
+    // switched by hand, in the active configuration (as the off-axis cell's popover does), then written back
+    assert.ok(O.offAxisAs(sys.rows, 3, 'height'));
+    O.writeBack(sys);
+    assert.deepEqual(O.configValues(sys, sys.rows[3].id, 'oa'), [undefined, undefined]);
+    assert.ok('d' in sys.configs.list[1].solved[sys.rows[3].id], 'still what its lock solved');
+    assert.ok(!O.variesByConfig(sys, sys.rows[3].id, 'd'));
+    check('by hand');
+    // switched back by its lock (both foci on points, varying R, k, off-axis and tilt: conjugateMirror, as Stigmatic sets up)
+    assert.ok(O.conjugateMirror(sys.rows, 3)); // (what holdFoci does once the lock has to move: here it already holds)
+    assert.equal(sys.rows[3].oa, 'angle');
+    O.writeBack(sys);
+    assert.deepEqual(O.configValues(sys, sys.rows[3].id, 'oa'), ['angle', 'angle']);
+    check('by its lock');
+    // a pool off-axis shared by configurations: alike while R is, each its own once R differs
+    const two = design();
+    O.addConfig(two);
+    O.setActive(two, 0);
+    const id = two.rows[1].id;
+    const turn = m => (O.offAxisAs(two.rows, 1, m), O.writeBack(two));
+    turn('angle');
+    assert.ok(!O.variesByConfig(two, id, 'd'));
+    turn('height');
+    O.setIn(two, 1, id, 'R', -500);
+    const b2 = [0, 1].map(ci => geo(two, ci));
+    turn('angle');
+    assert.ok(O.variesByConfig(two, id, 'd'));
+    for (const ci of [0, 1]) still(geo(two, ci), b2[ci], `R differs: configuration ${ci + 1} stays put`);
+    turn('height');
+    assert.deepEqual(
+      O.configValues(two, id, 'd').map(v => +v.toFixed(9)),
+      [60, 60],
+    );
+    // one that can't take the mode keeps its own: the 2nd's mirror past its ellipsoid's equator has no height
+    const eq = design();
+    Object.assign(eq.rows[1], { R: -400, k: -0.5, oa: 'angle', d: 30 });
+    O.addConfig(eq);
+    O.setIn(eq, 1, eq.rows[1].id, 'd', 100);
+    O.setActive(eq, 0);
+    const b3 = [0, 1].map(ci => geo(eq, ci));
+    O.offAxisAs(eq.rows, 1, 'height');
+    O.writeBack(eq);
+    assert.deepEqual(O.configValues(eq, eq.rows[1].id, 'oa'), [undefined, 'angle']);
+    for (const ci of [0, 1]) still(geo(eq, ci), b3[ci], `past 90°: configuration ${ci + 1} stays put`);
+  });
+
+  test('a surface with asphere terms or a toroid’s Rx keeps its off-axis as a height (by angle, both would be ignored)', () => {
+    for (const x of [{ asph: { 4: 1e-9 } }, { Rx: -300 }]) {
+      const rows = [{ R: 0, t: 100, ap: 10 }, mirror({ R: -400, k: -1, d: 60, t: 150, ...x }), { ...DEF }];
+      assert.equal(O.offAxisAs(rows, 1, 'angle'), false);
+      assert.equal(rows[1].d, 60);
+      assert.equal(rows[1].oa, undefined);
+    }
+    // one placed by angle that has them anyway never used them: taking a height, it drops them and stays as it was traced
+    for (const x of [{ asph: { 4: 1e-6 }, asphVary: true }, { Rx: -200, RxVary: true }]) {
+      const rows = [{ R: 0, t: 100, ap: 10 }, mirror({ R: -400, k: -1, d: 8, oa: 'angle', t: 150, ...x }), { ...DEF }];
+      const P = O.build(rows)[1].P;
+      assert.ok(O.offAxisAs(rows, 1, 'height'));
+      for (const k of ['asph', 'asphVary', 'Rx', 'RxVary']) assert.equal(rows[1][k], undefined, k);
+      assert.ok(O.build(rows)[1].P.every((v, i) => Math.abs(v - P[i]) < 1e-9));
+    }
+    // nor does a lock's stigmatic pair turn one into a segment by angle (conjugateMirror): least squares holds it by height
+    const rows = [
+      { R: 0, t: 100, ap: 10 },
+      mirror({ R: -400, k: -0.5, d: 20, t: 150, Rx: -380, lock: { f1: { at: 'in' }, f2: { at: 'pt', p: [0, 0] }, vary: ['R', 'k', 'd', 'tilt'] } }),
+      { ...DEF },
+    ];
+    rows[0].R = -100;
+    assert.equal(O.conjugateMirror(rows, 1), false);
+    assert.equal(rows[1].oa, undefined);
+  });
+
   test('a design without configurations is untouched', () => {
     const sys = design();
     const before = JSON.stringify(sys);

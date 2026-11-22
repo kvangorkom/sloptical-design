@@ -3,7 +3,7 @@
 (function engineEdit(Optics) {
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(engineEdit)); // (extensions' worker rebuilds the engine from these)
   ('use strict');
-  const { add, dot, euler, rot, turn, unit, angleAt, atAngle, sag, build, lstsq, unvary, fromRide, toRide } =
+  const { add, dot, euler, rot, turn, unit, angleAt, atAngle, sag, asphA, build, lstsq, unvary, fromRide, toRide } =
     Optics;
   /** Row ri's riding image pin (an image that moves with the mirror), or null. */
   const ridePin = (rows, ri) => [rows[ri]?.lock?.f1, rows[ri]?.lock?.f2].find(t => t?.ride) ?? null;
@@ -188,13 +188,18 @@
 
   /** Give row ri's off-axis position as a height ('height', mm: the default) or as the parent's normal angle there ('angle',
    *  deg; see atAngle), keeping the geometry. Past an ellipsoid's equator (|angle| ≥ 90°) there is no height for it, and a flat
-   *  has no angle: then nothing changes and it returns false. */
+   *  has no angle: then nothing changes and it returns false. Nor does a surface with asphere terms or a toroid's Rx take an
+   *  angle: a segment placed by angle is a pure conic (build ignores both), so they would vanish, and come back with a height.
+   *  A row given by angle that has them anyway (made so before that was refused) drops them as it takes a height: they never
+   *  shaped it, and kept they would reshape it now. With configurations, writeBack converts the others' (configs.js
+   *  offAxisOthers). */
   function offAxisAs(rows, ri, mode) {
     const r = rows[ri];
     const c = r.R ? 1 / r.R : 0;
     const now = r.oa === 'angle' ? 'angle' : 'height';
     if (now === mode) return true;
     if (mode === 'angle') {
+      if (asphA(r.asph) || typeof r.Rx === 'number') return false;
       const th = angleAt(c, r.k, r.d, sag(c, r.k, r.d * r.d));
       if (!c || !isFinite(th)) return false;
       r.d = th;
@@ -205,6 +210,7 @@
     if (Math.abs(r.d) >= 90 || !isFinite(y)) return false;
     r.d = y;
     delete r.oa;
+    for (const k of ['asph', 'asphVary', 'Rx', 'RxVary']) delete r[k];
     return true;
   }
 

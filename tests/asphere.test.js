@@ -187,6 +187,17 @@ describe('optimizeAsph', () => {
     assert.ok(o.after < 0.8 * o.before, `${o.before} → ${o.after}`);
   });
 
+  test('only the wavelengths asked for: one alone, its spot smaller than when all three share the terms', () => {
+    const opt = lambdas =>
+      O.optimizeAsph(lens(null), { vary: [{ ri: 1, n: 4 }], fields: [0, 2], lambdas, lambda: 0.55, refocus: true });
+    const blue = opt([0.486]);
+    const all = opt([0.55, 0.486, 0.656]);
+    // the blue spot with each set of terms (placed by the primary, as Optimize does)
+    const at = o => O.optimizeAsph(o.rows, { vary: [{ ri: 1, p: [4] }], fields: [0, 2], lambdas: [0.486], lambda: 0.55, iters: 0 }).before;
+    assert.ok(at(blue) < 0.8 * at(all), `blue: ${at(blue)} alone, ${at(all)} with all`);
+    near(at(blue), blue.after, 1e-12, 'its own measure is the blue spot');
+  });
+
   test('odd powers as well, by power: a singlet focused better than by even terms alone', () => {
     const run = p =>
       O.optimizeAsph(lens(null), { vary: [{ ri: 1, p }], fields: [0, 3], lambda: 0.55, refocus: true });
@@ -249,5 +260,87 @@ describe('optimizeAsph', () => {
     near(spread(o.rows), spread(rows), 0.01 * spread(rows), 'spectrum');
     near(o.rows.at(-2).t, 200, 0.1, 'focus');
     assert.ok(o.after <= o.before, `${o.before} → ${o.after}`);
+  });
+});
+
+describe('optimizeAsph along a direction: RMS spread or FWHM, along x, y or the dispersion', () => {
+  /** The size as optimizeAsph measures it, with nothing varied. */
+  const size = (rows, o, along, by = 'rms') =>
+    O.optimizeAsph(rows, { ...o, vary: [], iters: 0, along, by }).after;
+
+  test('fwhmKDE: the Spot tab’s FWHM (fwhm1) without its bins: as wide, the closed forms’ widths, and smooth in each ray', () => {
+    // a Gaussian's quantiles (σ 0.01): Φ by Abramowitz & Stegun 7.1.26 (to 1.5e-7), inverted by bisection
+    const Phi = z => {
+      const t = 1 / (1 + 0.3275911 * Math.abs(z) / Math.SQRT2);
+      const e = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+      const erf = 1 - e * Math.exp(-z * z / 2);
+      return 0.5 * (1 + Math.sign(z) * erf);
+    };
+    const gauss = Array.from({ length: 400 }, (_, i) => {
+      let [a, b] = [-6, 6];
+      for (let k = 0; k < 60; k++) [a, b] = Phi((a + b) / 2) < (i + 0.5) / 400 ? [(a + b) / 2, b] : [a, (a + b) / 2];
+      return 0.01 * a;
+    });
+    const disc = O.grid(1, 41).map(([x]) => x); // a uniformly filled round pupil seen edge on: a defocused line, FWHM √3 ρ
+    const sd = u => Math.sqrt(u.reduce((a, v) => a + v * v, 0) / u.length - (u.reduce((a, v) => a + v, 0) / u.length) ** 2);
+    for (const [u, wf] of [
+      [gauss, s => 2 * Math.sqrt(2 * Math.LN2) * Math.hypot(sd(gauss), s)], // (a Gaussian smoothed by the kernel's)
+      [disc, () => Math.sqrt(3)],
+    ]) {
+      const s = O.bandwidth(u);
+      const w = wf(s);
+      const f = O.fwhmKDE(u, s);
+      near(f, O.fwhm1(u, s), 0.01 * f, 'fwhm1');
+      near(f, w, 0.015 * w, 'closed form');
+      const v = u.slice();
+      v[3] += 1e-9 * w;
+      near(O.fwhmKDE(v, s), f, 1e-8 * w, 'a ray moved 10⁻⁹ of it');
+    }
+  });
+
+  test('along x or y: an off-axis toroid’s terms make that spread far smaller than the round spot’s optimum does', () => {
+    const rows = [{ t: 100, ap: 10 }, surf({ type: 'mirror', R: -400, Rx: -400, d: 60, t: 200 }), surf()];
+    const o = { fields: [0, 0.3, -0.3], vary: [{ ri: 1, p: [3, 4, 5, 6] }] };
+    const round = O.optimizeAsph(rows, o).rows;
+    for (const along of ['x', 'y']) {
+      const r = O.optimizeAsph(rows, { ...o, along });
+      assert.equal(r.along, along);
+      near(r.after, size(r.rows, o, along), 1e-12, 'what it reports');
+      assert.ok(r.after < 0.7 * size(round, o, along), `${along}: ${size(round, o, along)} → ${r.after}`);
+      // its FWHM: from the RMS spread's minimum, then narrower still
+      const f = O.optimizeAsph(rows, { ...o, along, by: 'fwhm' });
+      assert.ok(f.after < size(r.rows, o, along, 'fwhm'), `FWHM ${size(r.rows, o, along, 'fwhm')} → ${f.after}`);
+    }
+  });
+
+  test('along the dispersion: a grating spectrograph’s line narrowed (its resolving power), the spectrum kept', () => {
+    const rows = [
+      { t: 50, ap: 10, lam: 0.5 },
+      surf({ type: 'mirror', tilt: 10, lines: 600, order: 1, t: 100 }),
+      surf({ type: 'mirror', R: -400, tilt: 5, t: 200 }),
+      surf(),
+    ];
+    const o = { vary: [{ ri: 2, n: 3 }], fields: [0, 1], lambdas: [0.5, 0.45, 0.55], lambda: 0.5 };
+    const rms = O.optimizeAsph(rows, { ...o, along: 'e' });
+    assert.ok(rms.after < 0.6 * rms.before, `RMS along it ${rms.before} → ${rms.after}`);
+    const f = O.optimizeAsph(rows, { ...o, along: 'e', by: 'fwhm' });
+    assert.ok(f.after < 0.7 * f.before, `FWHM ${f.before} → ${f.after}`);
+    assert.ok(f.after < size(rms.rows, o, 'e', 'fwhm'), 'narrower than the RMS spread’s optimum');
+    // (here the dispersion runs along y on the detector)
+    near(size(f.rows, o, 'e', 'fwhm'), size(f.rows, o, 'y', 'fwhm'), 1e-6 * f.after, 'along y');
+    const spread = R => {
+      const S = O.build(R);
+      const y = l => O.trace(O.atWavelength(S, R, l, 0.5), 0, 0, 0).at(-1).loc[1];
+      return y(0.55) - y(0.45);
+    };
+    near(spread(f.rows), spread(rows), 0.02 * spread(rows), 'spectrum');
+  });
+
+  test('refused: FWHM round, a direction it doesn’t know, the dispersion where there is none', () => {
+    const rows = [{ t: 100, ap: 10 }, surf({ type: 'mirror', R: -400, d: 60, t: 200 }), surf()];
+    const o = { vary: [{ ri: 1, n: 2 }], fields: [0] };
+    assert.throws(() => O.optimizeAsph(rows, { ...o, by: 'fwhm' }), /FWHM is along x, y or the dispersion/);
+    assert.throws(() => O.optimizeAsph(rows, { ...o, along: 'z' }), /no direction/);
+    assert.throws(() => O.optimizeAsph(rows, { ...o, along: 'e' }), /no dispersion/);
   });
 });

@@ -1,5 +1,5 @@
 // Toroids (row.Rx, as Zemax's Toroidal surface: R, k and asph in y make the y–z curve, swept about an axis parallel to
-// the surface's y at Rx; 0: a cylinder): tracing, Zemax and Python I/O, and optimizeAsph's rx.
+// the surface's y at Rx; 0: a cylinder): tracing, Zemax and Python I/O, and optimizeAsph's rx and ry.
 // Run: node --test
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
@@ -148,6 +148,40 @@ describe('optimizeAsph: a toroid’s radius of rotation', () => {
     const rx = opt([{ ri: 1, rx: true }]);
     const both = opt([{ ri: 1, rx: true, p: [4, 6] }]);
     assert.ok(both.after < rx.after, `${rx.after} → ${both.after}`);
+  });
+
+  test('both radii: a tilted mirror focuses on a fixed plane in x and y, R → 2L / cos θ, Rx → 2L cos θ', () => {
+    const [L, th] = [195, 15];
+    const rows = [{ t: 100, ap: 5 }, surf({ type: 'mirror', R: -400, Rx: -400, tilt: th, t: L }), surf()]; // (f/20: little coma)
+    const both = O.optimizeAsph(rows, { vary: [{ ri: 1, rx: true, ry: true }], fields: [0] });
+    near(both.rows[1].R, (-2 * L) / Math.cos(th * deg), 0.05, 'R');
+    near(both.rows[1].Rx, -2 * L * Math.cos(th * deg), 0.05, 'Rx');
+    const rx = O.optimizeAsph(rows, { vary: [{ ri: 1, rx: true }], fields: [0] });
+    assert.ok(both.after < rx.after / 3, `Rx alone ${rx.after}, both ${both.after}`);
+  });
+
+  test('R off the axis with the focal plane kept: its terms keep the slope where the axis ray lands; alone it can’t vary', () => {
+    const rows = [
+      { t: 100, ap: 8 },
+      surf({ type: 'mirror', R: -400, k: -1, Rx: -390, d: 60, t: 190 }),
+      surf(),
+    ];
+    const S0 = O.build(rows);
+    const o = O.optimizeAsph(rows, { vary: [{ ri: 1, rx: true, ry: true, p: [4, 6] }], fields: [0, 0.2], hold: true });
+    assert.notEqual(o.rows[1].R, -400, 'R varied');
+    const S = O.build(o.rows);
+    near(Math.hypot(...O.add(S[0].uOut, S0[0].uOut, -1)), 0, 1e-9, 'the axis ray leaves as before');
+    near(Math.hypot(...O.add(S[1].P, S0[1].P, -1)), 0, 1e-6, 'the focal plane stays');
+    assert.ok(o.after < o.before, `${o.before} → ${o.after}`);
+    assert.throws(
+      () => O.optimizeAsph(rows, { vary: [{ ri: 1, ry: true }], fields: [0], hold: true }),
+      /holds the radius/,
+    );
+    for (const own of [{ solve: { R: { type: 'focus' } } }, { lock: { f1: { at: 'in' }, vary: ['R'] } }])
+      assert.throws(
+        () => O.optimizeAsph([rows[0], { ...rows[1], ...own }, rows[2]], { vary: [{ ri: 1, ry: true }] }),
+        /solved or locked/,
+      );
   });
 
   test('rx is only for a toroid', () => {

@@ -321,10 +321,13 @@ out = []
 for d, kind, params in ((0, "surface", {}), (0, "beam", {"lmin": 0.4, "lmax": 0.6, "samples": 5}),
                         (2, "beam", {"diffraction": False}), (2, "beam", {"diffraction": False, "width": "Gaussian (2.355 × RMS)"}),
                         (0, "beam", {"diffraction": False}), (0, "beam", {}),
-                        (0, "surface", {"show": "spectral resolution Δλ"})):
+                        (0, "surface", {"show": "spectral resolution Δλ"}),
+                        (0, "beam", {"blur": 10}), (0, "surface", {"blur": 10, "_u": "arcsec"}),
+                        (0, "beam", {"blur": 10, "_u": "arcsec"})):
     rows = json.loads(sys.argv[4])[str(d)]
     tgt = {"kind": kind, "surface": 2 if kind == "surface" else None, "segment": 2, "s": ${f} + d}
-    c = ctx_for(rows, {**base, "target": tgt, "params": params})
+    u = params.pop("_u", "um")
+    c = ctx_for(rows, {**base, "target": tgt, "params": params, "spot_unit": u})
     out.append(run(c))
     c._p.kill()
 c = ctx_for(json.loads(sys.argv[4])["0"], {**base, "target": {"kind": "beam", "segment": 0, "s": 10}, "params": {}})
@@ -344,7 +347,7 @@ print(json.dumps(out))`;
       { encoding: 'utf8' },
     );
     assert.equal(r.status, 0, r.stderr);
-    const [surface, beam, defocus, rms, perfect, same, dl, before] = JSON.parse(r.stdout);
+    const [surface, beam, defocus, rms, perfect, same, dl, blurUm, blurSurf, blurBeam, before] = JSON.parse(r.stdout);
     const cosA = Math.cos(Math.PI / 18);
     const sinB = 0.3 - Math.sin(Math.PI / 18);
     const cosB = Math.sqrt(1 - sinB ** 2);
@@ -379,6 +382,21 @@ print(json.dumps(out))`;
     assert.equal(dl.ylabel, 'Δλ (pm)');
     dl.series[0].y.forEach((y, k) => near(y, (dl.series[0].x[k] * 1e6) / surface.series[0].y[k], 1e-9 * y));
     near(dl.values['Δλ at the primary wavelength (pm)'], 0.5e6 / Rd, 2e-3 * (0.5e6 / Rd));
+    // an extra blur, added in quadrature: 10 µm on the plane, or 10″ on the sky through the plate scale along the
+    // dispersion, f dβ/dθ = f cos α / cos β (the grating's anamorphic magnification)
+    const Wa = (10 / 206264.806) * f * (cosA / cosB) * 1e3;
+    for (const [q, b, o] of [
+      [blurUm, 10, beam],
+      [blurSurf, Wa, surface],
+      [blurBeam, Wa, beam],
+    ]) {
+      const W0 = o.values['line width (µm)'];
+      near(q.values['line width (µm)'], Math.hypot(W0, b), 1e-6 * W0);
+      const R0 = o.values['R at the primary wavelength'];
+      near(q.values['R at the primary wavelength'], (R0 * W0) / Math.hypot(W0, b), 1e-6 * R0);
+    }
+    assert.match(blurSurf.notes[0], /extra blur 10″ FWHM/);
+    assert.match(blurUm.notes[0], /extra blur 10 µm FWHM/);
     // perfect and geometric only: no width to measure
     assert.equal(perfect.series, undefined);
     assert.match(perfect.notes[0], /^A perfect image has no geometric width/);

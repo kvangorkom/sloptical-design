@@ -52,7 +52,8 @@
   }
 
   /** A grating's lines for a .zmx (a Diffraction Grating surface: lines/µm, then the order, which changes sign with the
-   *  surface's y, g = −1 in a flipped frame). Its grooves lie along the surface's x (a `groove` turn isn't written). */
+   *  surface's y, g = −1 in a flipped frame). Its grooves lie along the surface's x: a `groove` turn is written as its frame
+   *  turned about its axis (grooveXY), which changes nothing else on a surface of revolution. */
   /** An asphere's .zmx type: EVENASPH (PARM i the r²ⁱ term) when its powers are all even, else ODDASPHE (PARM i the rⁱ
    *  term; OpticStudio's has eight, to r⁸). */
   const asphType = s => (s.A.some((a, p) => a && p % 2) ? 'ODDASPHE' : 'EVENASPH');
@@ -74,6 +75,15 @@
     );
   };
   const grooves = (s, g) => (s.gk ? [`PARM 1 ${s.lines * 1e-3}`, `PARM 2 ${g * (s.order ?? 1)}`] : []);
+  /** A surface's exported x and y (Y already times g, the flip): a grating's turned by its groove angle about its axis, so
+   *  the DGRATING's grooves (along its x) lie as the row's do (build: across them, −sin·x + cos·y in its frame). */
+  function grooveXY(s, X, Y, g) {
+    const az = s.gk && s.groove ? (s.groove * Math.PI) / 180 : 0;
+    if (!az) return [X, Y];
+    const [co, si] = [Math.cos(az), Math.sin(az)];
+    const y = Y.map(v => g * v); // (unflipped)
+    return [X.map((v, k) => co * v + si * y[k]), X.map((v, k) => g * (co * y[k] - si * v))];
+  }
 
   /** Zemax OpticStudio sequential lens file (.zmx) for the current geometry: surfaces, conics, spacings, glasses, fields,
    *  wavelength and entrance pupil. A beam from a focus becomes a finite object (thickness −R; negative, i.e. virtual,
@@ -99,7 +109,7 @@
     const out = [];
     const sf = [];
     const surf = (type, lines) => sf.push([`TYPE ${type}`, ...lines]);
-    const three = S.some(s => s.ex) || fields.some(Array.isArray);
+    const three = S.some(s => s.ex || (s.gk && s.groove)) || fields.some(Array.isArray); // (turned grooves: their frame)
     let σ = 1; // −1 after an odd number of mirrors
     const frames = [
       { V: [0, 0, 0], ez: [0, 0, 1], lines: ['STOP', 'CURV 0'] },
@@ -132,12 +142,15 @@
       σ = 1;
       const F3 = [
         { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1], V: [0, 0, 0] },
-        ...S.map((s, i, _, g = σ, __ = s.mirror && (σ = -σ)) => ({
-          X: s.ex ?? [1, 0, 0],
-          Y: s.ey.map(v => g * v),
-          Z: s.ez.map(v => g * v),
-          V: s.V,
-        })),
+        ...S.map((s, i, _, g = σ, __ = s.mirror && (σ = -σ)) => {
+          const [X, Y] = grooveXY(
+            s,
+            s.ex ?? [1, 0, 0],
+            s.ey.map(v => g * v),
+            g,
+          );
+          return { X, Y, Z: s.ez.map(v => g * v), V: s.V };
+        }),
       ];
       frames.forEach((F, i) => {
         const A = F3[i];
@@ -251,14 +264,13 @@
       const ez = s ? s.ez : e.ez;
       const g = σ * (dot(e.u, ez) < 0 ? -1 : 1);
       if (s?.mirror) σ = -σ;
-      const X = s ? (s.ex ?? [1, 0, 0]) : [1, 0, 0];
-      const out = {
-        key: e.key,
-        V: s ? s.V : e.V,
-        X,
-        Y: (s ? s.ey : e.ey).map(v => g * v),
-        Z: ez.map(v => g * v),
-      };
+      const [X, Y] = grooveXY(
+        s ?? {},
+        s ? (s.ex ?? [1, 0, 0]) : [1, 0, 0],
+        (s ? s.ey : e.ey).map(v => g * v),
+        g,
+      );
+      const out = { key: e.key, V: s ? s.V : e.V, X, Y, Z: ez.map(v => g * v) };
       if (!s) return { ...out, type: 'STANDARD', lines: e.plain };
       out.type = s.para
         ? 'PARAXIAL'

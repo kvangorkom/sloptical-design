@@ -346,7 +346,14 @@
                 title="Fringes: an interferogram of the wavefront (on a double pass's way back, against the light going out)"
               >
                 Fringes
-              </button></span
+              </button
+              ><button
+                data-m="sag"
+                title="Sag: the surface's sag, or its departure from a best-fit sphere or paraboloid, over its aperture"
+              >
+                Sag
+              </button
+            ></span
             >
             <button class="popD" hidden aria-pressed="false" aria-label="Way out or way back">⇄</button>
             <button class="popX" aria-label="Close">×</button>
@@ -355,6 +362,7 @@
           <div class="popE" hidden></div>
           <div class="popF" role="group" aria-label="Fields shown" hidden></div>
           <div class="popL" hidden></div>
+          <div class="popL popG" hidden></div>
           <canvas></canvas></div
       ></template>
       <div
@@ -448,6 +456,12 @@
               </button></span
             >
           </div>
+          <label
+            id="grooveRow"
+            hidden
+            title="The grooves turned about the surface’s own axis (°, counterclockwise looking at its face, from along its x): the grating stays where it is, only the direction it disperses in turns with them"
+            >Grooves turned <input id="groove" inputmode="decimal" autocomplete="off" />°</label
+          >
           <label id="cfgVaryRow" hidden
             ><input type="checkbox" id="cfgVary" /> Different in each configuration</label
           >
@@ -799,6 +813,7 @@
     <script src="src/app/shapes.js"></script>
     <script src="src/app/extensions.js"></script>
     <script src="src/app/popups.js"></script>
+    <script src="src/app/sag.js"></script>
     <script src="src/app/canvas.js"></script>
     <script src="src/app/table.js"></script>
     <script src="src/app/locks.js"></script>

@@ -65,6 +65,10 @@ function helpDialog(view = 'keys') {
       'the popup’s Fringes tab: an interferogram of the wavefront. On the way out, its departure from the best-fit sphere (as WFE); on a double pass’s way back, against the light going out at the same place: at the pupil, what an interferometer would see, tilt and focus included.',
     ],
     [
+      'Sag',
+      'the popup’s Sag tab, for an aspheric surface (a conic, asphere terms or a toroid), as OpticStudio’s Surface Sag and CODE V’s aspheric departure: over its clear aperture (without one, the beam’s footprint there), a map and the cross-sections along x and y of its sag (along its parent’s axis, from the aperture’s centre) or of its departure, normal to a reference: the best-fit sphere (least RMS, free in radius and placement: an off-axis segment’s own), the sphere tangent at the centre through the rim (on axis, through vertex and edge), the best-fit paraboloid (least RMS, any pose: an off-axis parabola, with its off-axis distance and tilt), or the base conic without its terms (what they add). With the reference’s radius, and the departure’s PV, RMS and steepest slope.',
+    ],
+    [
       'Reverse system',
       'File ▸ Reverse system opens the design run backwards in a new tab: the same optics, the light starting from the image (or collimated, if it left collimated) at the exit pupil, ending where it came in.',
     ],
@@ -141,7 +145,7 @@ function helpDialog(view = 'keys') {
     ],
     [
       'Shapes',
-      'sketch dimensioned rectangles, circles and lines under the layout; drag a selected one’s round knob to rotate it. Scripts can add 3D envelopes, boxes and cylinders placed in the world or riding on a surface’s beam, per configuration (sys.shapes; see src/engine/shapes.js): drawn from any side, not edited here.',
+      'sketch dimensioned rectangles, circles and lines under the layout; drag a selected one’s round knob to rotate it. Its bar’s 3D button extends it along x (a box, a cylinder, a panel) with a depth, an x and turns out of the plane, drawn as a solid from any side. Scripts can add 3D envelopes, boxes and cylinders placed in the world or riding on a surface’s beam, per configuration (sys.shapes; see src/engine/shapes.js): drawn from any side, not edited here.',
     ],
     [
       'Configurations',

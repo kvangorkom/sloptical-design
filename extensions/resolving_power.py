@@ -15,6 +15,10 @@ take their own indices) to this plane:
     R ≈ m N, the grating's own limit, for N lines across the beam). Without it a perfect image has no width and R is
     infinite; the profile is then smoothed only by a kernel density estimate's bandwidth (rays evenly spread over the
     pupil: a uniformly filled defocused line, FWHM √3 ρ, comes out about 1% wide).
+  - an extra blur (its FWHM: a detector's charge diffusion, seeing, a guiding error, …), added to W in quadrature. In the
+    spot sizes' unit (File ▸ Options ▸ Units): a length on this plane, the same along every direction; or an angle on
+    the sky, through the plate scale along e at each wavelength and field (|Jᵀ e|, J the image's walk per radian of field
+    angle in x and y: a grating's anamorphic magnification is in it).
 Then Δλ = W / |dx/dλ| and R = λ / Δλ; 'show' plots either. The image is that of a point on each field: a slit's own width
 (its image through the spectrograph) widens the line further and isn't included. On an optic's popup the plane is that
 surface itself (a tilted detector's own x, y: the spot, the dispersion and the NA are all measured there); on a beam's,
@@ -41,9 +45,16 @@ PARAMS = {
                        "Gaussian (2.355 × RMS): the FWHM of a Gaussian with the line's RMS width; the same for a Gaussian "
                        "line, narrower for a flat-topped one (defocus), wider for a sharp core with wings (aberration halos)."},
     "diffraction": {"label": "with diffraction", "type": "bool", "default": True},
+    "blur": {"label": "extra blur FWHM ({spot_unit})", "type": "number", "default": 0,
+             "title": "A blur the trace doesn't see (charge diffusion, seeing, guiding, …), as its FWHM, added to the line "
+                      "width in quadrature. In the spot sizes' unit (File ▸ Options ▸ Units): a length on this plane, or an "
+                      "angle on the sky through the plate scale along the dispersion."},
     "rays": {"label": "rays across", "type": "number", "default": 31},
 }
 SIG = 2*math.sqrt(2*math.log(2))  # FWHM / σ of a Gaussian
+ANG = {"deg": math.pi/180, "arcmin": math.pi/10800, "arcsec": math.pi/648000, "rad": 1.0}  # rad per unit
+LEN = {"mm": 1.0, "um": 1e-3, "m": 1e3}                                                     # mm per unit
+SYM = {"deg": "°", "arcmin": "′", "arcsec": "″", "rad": " rad", "mm": " mm", "um": " µm", "m": " m"}
 
 
 def run(ctx):
@@ -74,13 +85,40 @@ def run(ctx):
     diff = bool(get("diffraction"))
     dl_plot = "Δλ" in str(get("show"))
     fields = ctx["fields"]
+    bu = ctx.get("spot_unit") or "um"
+    if bu in ANG and ctx["field_unit"] != "deg":
+        bu = "um"                                            # (fields as heights: no plate scale to an angle)
+    blur = abs(float(get("blur") or 0))
+    if bu not in ANG and bu not in LEN:
+        bu = "um"
+
+    def image(f, lam):
+        """Where the chief ray of field f (a pair, degrees) lands at wavelength lam: x, y on this plane."""
+        if on:
+            h = ctx.trace(f, 0, 0, lam, tgt["surface"])
+            return h and h["loc"][:2]
+        q = ctx.plane(j, s, f, 0, 0, lam)
+        return q and (q["x"], q["y"])
+
+    def blur_e(f, lam, e):
+        """The extra blur's FWHM along e on this plane (mm), or None if the chief ray is lost."""
+        if bu in LEN:
+            return blur*LEN[bu]
+        fx, fy = (float(f[0]), float(f[1])) if isinstance(f, (list, tuple)) else (0.0, float(f))
+        d = 1e-5                                               # rad
+        g = math.degrees(d)
+        P = [image(h, lam) for h in ([fx + g, fy], [fx - g, fy], [fx, fy + g], [fx, fy - g])]
+        if not all(P):
+            return None
+        J = [[(a - b)/(2*d) for a, b in zip(P[k], P[k + 1])] for k in (0, 2)]   # the image's walk per radian of θx, θy
+        return blur*ANG[bu]*math.hypot(*(e[0]*c[0] + e[1]*c[1] for c in J))
 
     # the app's own measures: the spot along the dispersion at each wavelength, each field
     sp = ctx.spots(j, s, L, fields, max(3, min(101, int(get("rays")))), surface=tgt.get("surface") if on else None,
                    fwhm=["e"], diffraction=diff, dispersion=True)
 
-    def at(q, lam):
-        """{R, dl (µm), W (mm), Wg, Wd, D (mm/µm)} from the spot q at wavelength lam, or why it has none."""
+    def at(q, lam, f):
+        """{R, dl (µm), W (mm), Wg, Wd, Wb, D (mm/µm)} from the spot q of field f at wavelength lam, or why it has none."""
         if not q or q["n"] < 3:
             return "lost"
         if "D" not in q:
@@ -96,17 +134,23 @@ def run(ctx):
         else:
             W = q["fw"]["e"]
             Wg = (q.get("fg") or {}).get("e", W)
+        Wb = 0.0
+        if blur:
+            Wb = blur_e(f, lam, q["e"])
+            if Wb is None:
+                return "lost"
+            W = math.hypot(W, Wb)
         if not W > 1e-6*lam*1e-3/max(na, 1e-9):               # (round-off: a millionth of the diffraction width)
             return "a perfect image"
         dlam = W/dm                                            # µm
-        return {"R": lam/dlam, "dl": dlam, "W": W, "Wg": Wg, "Wd": Wd, "D": dm}
+        return {"R": lam/dlam, "dl": dlam, "W": W, "Wg": Wg, "Wd": Wd, "Wb": Wb, "D": dm}
 
     unit = "°" if ctx["field_unit"] == "deg" else " mm"
     flabel = lambda f: (f"({f[0]:g}, {f[1]:g}){unit}" if isinstance(f, (list, tuple)) else f"{f:g}{unit}")
     res, res0, why = [], [], set()
     k0 = min(range(len(L)), key=lambda k: abs(L[k] - lam0))
     for fi, f in enumerate(fields):
-        out = [at(sp[k][fi], lam) for k, lam in enumerate(L)]
+        out = [at(sp[k][fi], lam, f) for k, lam in enumerate(L)]
         why |= {o for o in out if isinstance(o, str)}
         res.append(out)
         res0.append(out[k0] if abs(L[k0] - lam0) < 1e-12 and isinstance(out[k0], dict) else None)
@@ -125,7 +169,8 @@ def run(ctx):
               for f, out in zip(fields, res)]
 
     notes = [f"{'Gaussian (2.355 × RMS)' if gaussian else 'measured FWHM'} line width"
-             + (", with diffraction" if diff else ", geometric only") + f"; {lmin:.4g}–{lmax:.4g} µm"
+             + (", with diffraction" if diff else ", geometric only")
+             + (f", extra blur {blur:g}{SYM[bu]} FWHM" if blur else "") + f"; {lmin:.4g}–{lmax:.4g} µm"
              + (" (the design's wavelengths)" if auto else "")]
     values = {"R, least over the range": min(Rs)}
     r0 = res0[0]
@@ -133,7 +178,8 @@ def run(ctx):
         notes.append(f"at {lam0:g} µm, field {flabel(fields[0])}: R {r0['R']:.4g}, Δλ {r0['dl']*1e6:.4g} pm, "
                      f"dispersion {1e3/r0['D']:.4g} nm/mm")
         notes.append(f"line width {r0['W']*1e3:.4g} µm (geometric {r0['Wg']*1e3:.4g}"
-                     + (f", diffraction {r0['Wd']*1e3:.4g}" if diff else "") + ")")
+                     + (f", diffraction {r0['Wd']*1e3:.4g}" if diff else "")
+                     + (f", blur {r0['Wb']*1e3:.4g}" if blur else "") + ")")
         values.update({"R at the primary wavelength": r0["R"], "Δλ at the primary wavelength (pm)": r0["dl"]*1e6,
                        "dispersion (nm/mm)": 1e3/r0["D"], "line width (µm)": r0["W"]*1e3})
     if why - {"a perfect image"}:

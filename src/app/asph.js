@@ -1,11 +1,19 @@
 // asph.js — asphere terms per surface (row.asph { p: Ap }: A1 r + A2 r² + A3 r³ + … added to the conic's sag; even powers
 // from A4, or with Odd orders every power from A3; terms read from a file, A1 or A2, are shown too) and Optimize, which
-// solves the terms (from A3) of the surfaces marked Vary for the smallest RMS spot on the last surface over every field and
-// wavelength. A toroid (row.Rx, its radius of rotation, as Zemax's Toroidal surface): R, k and the terms are its y–z
+// solves the terms (from A3) of the surfaces marked Vary for the smallest spot on the last surface over every field and
+// wavelength: its RMS radius, or its RMS spread or FWHM along x, y or the dispersion (a spectrograph's resolving power). A toroid (row.Rx, its radius of rotation, as Zemax's Toroidal surface): R, k and the terms are its y–z
 // curve's, in y alone, swept about an axis parallel to the surface's y at Rx (0: none, a cylinder); Optimize can vary Rx.
 // Foci, locks and Stigmatic act on the conic alone: with Stigmatic on, a mirror that images perfectly takes no terms.
 let ak = null; // the open popover: { ri, anchor }
 let aHold = true; // Optimize keeps the focal plane (and every surface after a varied one) where it is
+let aBy = 'rms'; // what Optimize makes smallest: the spot's 'rms' or 'fwhm' (Optics.optimizeAsph's by),
+let aAlong = 'r'; // round or along 'x', 'y', 'e' (the dispersion; its along). FWHM is along a direction only
+const aOff = new Set(); // the wavelengths (µm) Optimize leaves out (so one added later is in)
+/** The design's wavelengths Optimize uses: those not left out. */
+const aLams = () => (sys.lambdas ?? [sys.lambda]).filter(l => !aOff.has(l));
+/** The size Optimize makes smallest, in words. */
+const aSize = (by, along) =>
+  `${by === 'fwhm' ? 'FWHM' : 'RMS'} ${along === 'r' ? 'spot' : `${by === 'fwhm' ? '' : 'spread '}along ${{ x: 'x', y: 'y', e: 'the dispersion' }[along]}`}`;
 const AMAX = 18; // (the highest power offered)
 /** Row r's terms, { p: a } (zeros hold the terms shown). */
 const asphT = r => Optics.asphTerms(r.asph);
@@ -35,7 +43,7 @@ function asphNo(ri) {
 /** The Asph cell's label: T for a toroid, the number of terms in use, * when Optimize varies some; or —. */
 const asphCell = r => {
   const n = Object.values(asphT(r)).filter(v => v).length;
-  const t = `${isTor(r) ? 'T' : ''}${n || ''}${r.asphVary || (isTor(r) && r.RxVary) ? '*' : ''}`;
+  const t = `${isTor(r) ? 'T' : ''}${n || ''}${r.asphVary || (isTor(r) && (r.RxVary || r.RVary)) ? '*' : ''}`;
   return t || '—';
 };
 function showAsph(ri, anchor) {
@@ -82,12 +90,38 @@ function renderAsph(msg = '') {
     `<div class="aR"><label title="A toroid, as Zemax's Toroidal surface: R, k and the terms make the y–z curve, swept about an axis parallel to the surface's y, Rx from its vertex"><input type="checkbox" data-a="tor"${tor ? ' checked' : ''}${no ? ' disabled' : ''}> Toroid</label>` +
     (tor
       ? `<label title="Radius of rotation: the curvature across (in x) is 1/Rx; 0 for none, a cylinder along x">Rx<input class="aRx" inputmode="decimal" autocomplete="off" value="${r.Rx ? fmt(r.Rx) : ''}" placeholder="0"${no ? ' disabled' : ''}></label>` +
-        `<label title="Optimize solves the radius of rotation"><input type="checkbox" data-a="rxvary"${r.RxVary ? ' checked' : ''}${no ? ' disabled' : ''}> Vary</label>`
+        `<label title="Optimize solves the radius of rotation"><input type="checkbox" data-a="rxvary"${r.RxVary ? ' checked' : ''}${no ? ' disabled' : ''}> Vary</label>` +
+        `<label title="${rOwned(r) ? 'R is solved or held by a focus lock' : 'Optimize solves R too: the y–z curve’s radius, the curvature in y (with the focal plane kept, off the axis, only with the terms varied as well)'}"><input type="checkbox" data-a="ryvary"${r.RVary && !rOwned(r) ? ' checked' : ''}${no || rOwned(r) ? ' disabled' : ''}> Vary R</label>`
       : '') +
     `</div>` +
-    `<div class="aR"><button data-a="opt" title="Solve the terms (and toroids' Rx) of every surface marked Vary for the smallest RMS spot on the last surface, over every field and wavelength">Optimize</button>` +
+    `<div class="aR"><button data-a="opt" title="Solve the terms (and toroids' Rx and R) of every surface marked Vary for the smallest spot on the last surface (the size chosen below), over every field and wavelength, each about its own centroid">Optimize</button>` +
     `<label title="Keep the path of the axis ray, and so every surface after this one and the focal plane where they are: the terms may not tilt a surface where the ray meets it (off its axis, that re-aims what follows)"><input type="checkbox" data-a="hold"${aHold ? ' checked' : ''}> keep the focal plane</label>` +
     `<label title="${solved ? 'The distance into the last surface is solved already' : aHold ? 'The focal plane is kept' : 'Let the distance into the last surface (the focus) vary too'}"><input type="checkbox" id="aFocus"${$('aFocus')?.checked && !solved && !aHold ? ' checked' : ''}${solved || aHold ? ' disabled' : ''}> and refocus</label></div>` +
+    `<div class="aR"><label title="What Optimize makes smallest: the RMS (radius, or spread along a direction), or the full width at half maximum of the spot's profile along a direction, as the Spot tab measures it (without diffraction), each field and wavelength its own">size <select data-a="by">${[
+      ['rms', 'RMS'],
+      ['fwhm', 'FWHM'],
+    ]
+      .map(([v, t]) => `<option value="${v}"${aBy === v ? ' selected' : ''}>${t}</option>`)
+      .join('')}</select></label>` +
+    `<label title="Round (the RMS radius), or along the last surface's x or y, or along the dispersion: where each field and wavelength's chief ray walks as λ changes, for a spectrograph's resolving power">along <select data-a="along">${[
+      ['r', 'round'],
+      ['x', 'x'],
+      ['y', 'y'],
+      ['e', 'dispersion'],
+    ]
+      .map(
+        ([v, t]) =>
+          `<option value="${v}"${aAlong === v ? ' selected' : ''}${v === 'r' && aBy === 'fwhm' ? ' disabled' : ''}>${t}</option>`,
+      )
+      .join('')}</select></label></div>` +
+    ((sys.lambdas ?? []).length > 1
+      ? `<div class="aR aL" title="The wavelengths Optimize makes the spot smallest at (each about its own centroid); the optics stay placed by the primary one">λ ${sys.lambdas
+          .map(
+            l =>
+              `<label><input type="checkbox" data-a="lam" data-l="${l}"${aOff.has(l) ? '' : ' checked'}><span style="color:${lamCol(l)}">${nf(l)}</span></label>`,
+          )
+          .join('')} µm</div>`
+      : '') +
     `<div class="lkS" role="status">${escHTML(msg || no)}</div>`;
 }
 /** Set row r's terms to T ({ p: a }), or drop them when they are all zero and as few as an even asphere shows. */
@@ -136,19 +170,33 @@ $('asph').onchange = e => {
     commit();
     if (e.target.checked)
       r.Rx = r.R || 0; // (from the curvature it has: with k 0, the same sphere)
-    else (delete r.Rx, delete r.RxVary);
+    else (delete r.Rx, delete r.RxVary, delete r.RVary);
     update();
     ak.anchor.textContent = asphCell(r);
+    return renderAsph();
+  }
+  if (a === 'lam') {
+    const l = +e.target.dataset.l;
+    if (e.target.checked) aOff.delete(l);
+    else if (aLams().length > 1) aOff.add(l);
+    else return renderAsph('Keep at least one wavelength.');
     return renderAsph();
   }
   if (a === 'hold') {
     aHold = e.target.checked;
     return renderAsph();
   }
-  if (a === 'rxvary') {
+  if (a === 'by' || a === 'along') {
+    if (a === 'by') aBy = e.target.value;
+    else aAlong = e.target.value;
+    if (aBy === 'fwhm' && aAlong === 'r') aAlong = sys.rows.some(q => q.lines) ? 'e' : 'x'; // (FWHM is along a direction)
+    return renderAsph();
+  }
+  if (a === 'rxvary' || a === 'ryvary') {
+    const k = a === 'rxvary' ? 'RxVary' : 'RVary';
     commit();
-    if (e.target.checked) r.RxVary = true;
-    else delete r.RxVary;
+    if (e.target.checked) r[k] = true;
+    else delete r[k];
     ak.anchor.textContent = asphCell(r);
     return;
   }
@@ -177,13 +225,16 @@ $('asph').onclick = e => {
   }
   if (a === 'opt') renderAsph(optimizeAsph());
 };
-/** Optimize: the terms and toroids' Rx of every surface marked Vary (with Stigmatic on, not a mirror imaging perfectly).
- *  Returns a note. */
+/** Whether row r's R belongs to a solve or a focus lock (then Optimize leaves it). */
+const rOwned = r => !!(r.solve?.R || r.lock?.vary?.includes('R'));
+/** Optimize: the terms and toroids' Rx and R of every surface marked Vary (with Stigmatic on, not a mirror imaging
+ *  perfectly). Returns a note. */
 function optimizeAsph() {
   const vary = sys.rows.flatMap((r, ri) => {
     const rx = isTor(r) && !!r.RxVary;
-    return ri && (r.asphVary || rx) && !asphNo(ri) && !($('stig').checked && Optics.stigmatic(S, ri - 1))
-      ? [{ ri, p: r.asphVary ? asphP(r).filter(p => p >= 3) : [], rx }] // (not A1, a cone's tip, nor A2, which the curvature does)
+    const ry = isTor(r) && !!r.RVary && !rOwned(r);
+    return ri && (r.asphVary || rx || ry) && !asphNo(ri) && !($('stig').checked && Optics.stigmatic(S, ri - 1))
+      ? [{ ri, p: r.asphVary ? asphP(r).filter(p => p >= 3) : [], rx, ry }] // (not A1, a cone's tip, nor A2, which the curvature does)
       : [];
   });
   if (!vary.length) return 'Mark a surface Vary first.';
@@ -192,10 +243,12 @@ function optimizeAsph() {
     o = Optics.optimizeAsph(sys.rows, {
       vary,
       fields: sys.fields,
-      lambdas: sys.lambdas,
+      lambdas: aLams(),
       lambda: sys.lambda,
       refocus: !aHold && !!$('aFocus')?.checked,
       hold: aHold,
+      by: aBy,
+      along: aAlong,
     });
   } catch (err) {
     return `Can't optimize: ${err.message}.`;
@@ -204,14 +257,17 @@ function optimizeAsph() {
   o.rows.forEach((q, ri) => {
     if (q.asph) sys.rows[ri].asph = q.asph;
     else delete sys.rows[ri].asph;
-    if (isTor(q)) sys.rows[ri].Rx = q.Rx;
+    if (isTor(q)) Object.assign(sys.rows[ri], { Rx: q.Rx, R: q.R });
   });
   sys.rows.at(-2).t = o.rows.at(-2).t;
   update();
   const ri = ak.ri;
   renderTable(); // (the new distance, and every row's Asph cell)
   ak.anchor = $('tbl').querySelector(`tr[data-i="${ri}"] .asp button`) ?? ak.anchor;
-  return `RMS spot ${nf(o.before * 1e3)} → ${nf(o.after * 1e3)} µm, over ${sys.fields.length} field${sys.fields.length > 1 ? 's' : ''} × ${(sys.lambdas ?? [0]).length} λ (varying ${vary.map(v => label(v.ri - 1)).join(', ')}).`;
+  const L = aLams();
+  const nb = sys.fields.length * L.length;
+  const lams = L.length < (sys.lambdas ?? [0]).length ? ` (${L.map(nf).join(', ')} µm)` : '';
+  return `${aSize(o.by, o.along)} ${nf(o.before * 1e3)} → ${nf(o.after * 1e3)} µm${o.by === 'fwhm' && nb > 1 ? ' (RMS of each one’s)' : ''}, over ${sys.fields.length} field${sys.fields.length > 1 ? 's' : ''} × ${L.length} λ${lams} (varying ${vary.map(v => label(v.ri - 1)).join(', ')}).`;
 }
 onDoc('pointerdown', e => {
   if (!e.target.closest('#asph, #tbl .asp')) hideAsph();

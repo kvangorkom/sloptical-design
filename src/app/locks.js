@@ -210,6 +210,7 @@ function showJog(el) {
   renderSolves();
   renderPivot();
   renderOA();
+  renderGroove();
   renderCfgVary();
   const below = a.bottom + jog.offsetHeight + 4 <= b.bottom; // open upward when there's no room below
   jog.style.top = (below ? a.bottom + 2 : a.top - jog.offsetHeight - 2) - b.top + sec.scrollTop + 'px';
@@ -253,17 +254,52 @@ $('oaRow').onclick = e => {
   commit();
   const ri = +jt.closest('tr').dataset.i;
   const r = sys.rows[ri];
-  if (!Optics.offAxisAs(sys.rows, ri, m))
+  const dormant = r.oa === 'angle' && (r.asph || typeof r.Rx === 'number'); // (terms a segment by angle ignored: dropped)
+  if (!Optics.offAxisAs(sys.rows, ri, m)) // (other configurations convert theirs as update writes it back: offAxisOthers)
     return toast(
       m === 'height'
         ? `${label(ri - 1)}: no height reaches past 90°`
-        : `${label(ri - 1)} is flat: it has no normal angle`,
+        : !r.R
+          ? `${label(ri - 1)} is flat: it has no normal angle`
+          : `${label(ri - 1)} has asphere terms or a toroid’s Rx: a segment placed by angle is a pure conic`,
     );
   jt.value = show('d', r.d);
   jt.dataset.orig = jt.value;
   renderOA();
   update();
-  toast(`${label(ri - 1)}: off-axis as ${m === 'angle' ? 'the normal angle' : 'a height'}`);
+  const asp = jt.closest('tr').querySelector('td.asp button');
+  if (asp) asp.textContent = asphCell(r);
+  toast(
+    `${label(ri - 1)}: off-axis as ${m === 'angle' ? 'the normal angle' : 'a height'}` +
+      (dormant ? '. Its asphere terms and toroid Rx, which placed by angle it ignored, are dropped (undo keeps them)' : ''),
+    !!dormant,
+  );
+};
+/** A grating's groove turn (row.groove, deg, about its own axis): only in its lines/mm cell's popover. */
+function renderGroove() {
+  const r = rowOf(jt);
+  const on = jt.dataset.k === 'lines' && !!r?.lines;
+  $('grooveRow').hidden = !on;
+  if (on && document.activeElement !== $('groove')) $('groove').value = r.groove ? fmt(r.groove) : '0';
+}
+/** Turn the grooves: the surface stays put; the light it diffracts goes off along the new direction across them (out of
+ *  the plane, unless 0 or 180°), and what follows it with that light, as after any turn. */
+$('groove').oninput = e => {
+  if (!jt) return;
+  const r = rowOf(jt);
+  const v = e.target.value.trim() ? parse('groove', e.target.value) : 0;
+  e.target.classList.toggle('bad', v === null);
+  if (v === null || !r.lines) return;
+  if (v) r.groove = v;
+  else delete r.groove;
+  update();
+};
+$('groove').onchange = () => {
+  commit();
+  if (jt) renderGroove();
+};
+$('groove').onkeydown = e => {
+  if (e.key === 'Enter') e.target.blur();
 };
 $('pivot').onchange = e => {
   const r = rowOf(jt);

@@ -785,9 +785,9 @@ function placeLabels(g, M, o, D) {
       boxes.push([x, p[1] - 0.8 * fs, x + w, p[1] + 0.25 * fs]);
     }
     for (const sh of sys.shapes) {
-      const P = Optics.isSolid(sh) ? Optics.hull2(SH.outline(sh).map(M)) : SH.outline(sh).map(M);
+      const { P, closed } = SH.drawn(sh, M);
       if (P.length < 2) continue;
-      const E = sh.type === 'line' || Optics.isPart(sh) ? P : [...P, P[0]];
+      const E = closed ? [...P, P[0]] : P;
       for (let k = 1; k < E.length; k++) edges.push([E[k - 1], E[k]]);
     }
   }
@@ -1347,8 +1347,8 @@ function draw() {
   });
   const sh = sys.shapes[shSel]; // the selected shape: outline and handles
   if (sh) {
-    const P = SH.outline(sh).map(X);
-    g.line(sh.type === 'line' ? P : [...P, P[0]], { color: acc, width: 1.5 });
+    const { P, closed } = SH.drawn(sh, X); // (made 3D: its silhouette)
+    g.line(closed ? [...P, P[0]] : P, { color: acc, width: 1.5 });
     const kn = SH.knob(sh);
     const H = SH.handles(sh).map(X);
     if (kn) H.pop();

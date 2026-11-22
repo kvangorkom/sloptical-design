@@ -62,6 +62,37 @@ describe('grating', () => {
     near(u[1], 0, 1e-12);
   });
 
+  test('turning the grooves moves nothing but the light: the grating stays put, its dispersion turns with them', () => {
+    const S0 = O.build(rows({}, 15));
+    for (const groove of [-30, 25, 90, 180]) {
+      const S = O.build(rows({ groove }, 15));
+      for (const k of ['V', 'P', 'ez', 'ey']) near(Math.hypot(...O.add(S[0][k], S0[0][k], -1)), 0, 1e-12, `${k}, ${groove}°`);
+      // along the surface, the light gains order · λ · lines across the turned rulings: (−sin, cos)(groove) in its frame
+      const d = [0, 1].map(k => out(S)[k] - out(S0)[k] + (k ? 0.3 : 0));
+      near(d[0], -0.3 * sin(groove), 1e-12, `x, ${groove}°`);
+      near(d[1], 0.3 * Math.cos(groove * rd), 1e-12, `y, ${groove}°`);
+    }
+  });
+
+  test('Zemax: a groove turn is written as the grating’s frame turned about its axis, and read back as the same turn', () => {
+    for (const o of [{ groove: 30 }, { groove: -70, tiltY: 5 }, { groove: 30, order: -1 }]) {
+      const r = [...rows(o).slice(0, 2), mirror({ tilt: 5, R: -300, t: 80 }), surf()];
+      for (const txt of [O.zemax(r, { lambda: lam }), O.zemaxConfigs([{ rows: r }], { lambda: lam }).text]) {
+        const im = O.fromZemax(txt, { plane: '3d' });
+        const B = O.build(full(im.rows));
+        O.build(r).forEach((s, i) => near(Math.hypot(...O.add(s.P, B[i].P, -1)), 0, 1e-8, `surface ${i + 1}`));
+        for (const l of [0.4, 0.6]) {
+          const at = (S, rr) => O.trace(O.atWavelength(S, rr, l, lam), 1, 2, 0).at(-1).p;
+          near(Math.hypot(...O.add(at(O.build(r), r), at(B, full(im.rows)), -1)), 0, 1e-8, `λ ${l}`);
+        }
+      }
+    }
+    // the grating last: its turn still written (a 3D file), though nothing after it shows it
+    const txt = O.zemax(rows({ groove: 40 }).slice(0, 2), { lambda: lam });
+    const g = O.fromZemax(txt, { plane: '3d' }).rows.find(x => x.lines);
+    near((g.groove ?? 0) + (g.clock ?? 0), 40, 1e-9, 'turned 40°');
+  });
+
   test('a collimated beam leaves collimated, its wavefront flat (the grooves’ path is counted)', () => {
     const S = O.build(rows());
     near(rmsWFE(O.wavefrontIn(S, O.bundle(S, 5, 11, 0))), 0, 1e-9);

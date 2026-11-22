@@ -700,6 +700,67 @@
     const right = j === nb - 1 ? x(j) : x(j) + ((a[j] - half) / (a[j] - a[j + 1])) * h;
     return right - left;
   }
+  /** fwhm1's measure without its bins: the outermost half-maximum crossings of the exact kernel density Σ exp(−(t − u)²/2s²)
+   *  (its peak by Newton on f′, the crossings by Newton kept inside the grid cell that brackets them, step ≤ s/2), each to
+   *  machine precision, so it is smooth in u: what an optimizer's finite differences need (fwhm1's bins make it jump as a
+   *  ray crosses one). 0 without a kernel. */
+  function fwhmKDE(u, s) {
+    if (!(s > 0) || !u.length) return 0;
+    const q = 1 / (s * s);
+    const f = t => {
+      let a = 0;
+      for (const v of u) a += Math.exp(-0.5 * (t - v) ** 2 * q);
+      return a;
+    };
+    const fd = t => {
+      let [a, b, c] = [0, 0, 0];
+      for (const v of u) {
+        const x = t - v;
+        const e = Math.exp(-0.5 * x * x * q);
+        a += e;
+        b -= x * q * e;
+        c += (x * x * q - 1) * q * e;
+      }
+      return [a, b, c];
+    };
+    const lo = Math.min(...u) - 4 * s;
+    const hi = Math.max(...u) + 4 * s;
+    const m = Math.ceil((hi - lo) / (s / 2));
+    const h = (hi - lo) / m;
+    const g = Array.from({ length: m + 1 }, (_, i) => f(lo + i * h));
+    const k = g.indexOf(Math.max(...g));
+    let tp = lo + k * h;
+    for (let it = 0; it < 60; it++) {
+      const [, f1, f2] = fd(tp);
+      const tn = tp - f1 / f2;
+      if (!(f2 < 0) || !(Math.abs(tn - (lo + k * h)) < h)) break; // (stays in the cells either side)
+      const done = Math.abs(tn - tp) <= 1e-15 * (Math.abs(tp) + s);
+      tp = tn;
+      if (done) break;
+    }
+    const half = Math.max(f(tp), g[k]) / 2;
+    const root = (a, b) => {
+      let up = f(a) < half; // (rising from a to b)
+      let t = (a + b) / 2;
+      for (let it = 0; it < 200; it++) {
+        const [F, F1] = fd(t);
+        if (F < half === up) a = t;
+        else b = t;
+        let tn = t - (F - half) / F1;
+        if (!(tn > a && tn < b)) tn = (a + b) / 2;
+        const done = Math.abs(tn - t) <= 1e-15 * (Math.abs(t) + s) || b - a <= 1e-15 * (Math.abs(t) + s);
+        t = tn;
+        if (done) break;
+      }
+      return t;
+    };
+    const i = g.findIndex(v => v >= half);
+    let j = m;
+    while (g[j] < half) j--;
+    const left = i > 0 ? root(lo + (i - 1) * h, lo + i * h) : lo;
+    const right = j < m ? root(lo + j * h, lo + (j + 1) * h) : hi;
+    return right - left;
+  }
   /** The FWHM of a spot (2D points) convolved with a Gaussian of σ sx, sy (mm) along x, y: the diameter of the circle as
    *  large as the area where it is above half its peak (a round Gaussian's FWHM; an elliptical one's, the geometric mean of
    *  its two). Binned at most 128 across each way. 0 without a kernel. */
@@ -829,10 +890,221 @@
     });
   }
 
+  // ── Surface sag and aspheric departure ─────────────────────────────────────────────────────────────────────────────
+  // As OpticStudio's Surface Sag (map and cross-sections, with a best-fit sphere removed) and CODE V's aspheric departure
+  // (from a best-fit sphere, or through the vertex and edge): the surface sampled over its clear aperture, in its own frame
+  // (x, and y about the segment centre, as a hit's loc; sag along the parent's axis). Departures are taken normal to the
+  // reference, + where the surface lies further along the local z. References:
+  //   bfs    the sphere of least RMS departure, free in radius and placement (an off-axis segment's own, not its parent's)
+  //   edge   the sphere tangent at the aperture centre through its rim (the mean of the rim's curvatures from the centre: on
+  //          axis, CODE V's vertex-and-edge sphere)
+  //   para   the paraboloid of least RMS departure, free in vertex radius and pose: an off-axis parabola for a segment
+  //   base   the surface's own conic (R, k) without its terms or toroidal sweep: what the terms add
+
+  /** Rotate v about axis vector w by |w| radians (Rodrigues). */
+  const spin = (v, w) => {
+    const a = Math.hypot(...w);
+    if (!a) return v;
+    const k = w.map(x => x / a);
+    const [c, s] = [Math.cos(a), Math.sin(a)];
+    return add(add(v.map(x => x * c), cross(k, v), s), k, dot(k, v) * (1 - c));
+  };
+  /** Solve the small system A x = b (Gaussian elimination, partial pivoting). */
+  function solveN(A, b) {
+    const m = b.length;
+    const M = A.map((r, i) => [...r, b[i]]);
+    for (let i = 0; i < m; i++) {
+      let p = i;
+      for (let r = i + 1; r < m; r++) if (Math.abs(M[r][i]) > Math.abs(M[p][i])) p = r;
+      [M[i], M[p]] = [M[p], M[i]];
+      for (let r = 0; r < m; r++)
+        if (r !== i && M[i][i]) {
+          const f = M[r][i] / M[i][i];
+          for (let c = i; c <= m; c++) M[r][c] -= f * M[i][c];
+        }
+    }
+    return M.map((r, i) => r[m] / r[i]);
+  }
+  /** Levenberg–Marquardt: θ minimising Σ res(θ)² from θ0, forward differences of steps h. */
+  function levmar(res, θ0, h, iters = 80) {
+    let θ = θ0.slice();
+    let r = res(θ);
+    const ss = v => v.reduce((a, x) => a + x * x, 0);
+    let E = ss(r);
+    let lam = 1e-3;
+    for (let it = 0; it < iters && E > 0; it++) {
+      const J = h.map((hk, k) => {
+        const t = θ.slice();
+        t[k] += hk;
+        return res(t).map((v, i) => (v - r[i]) / hk);
+      });
+      const A = J.map(a => J.map(b => a.reduce((s, x, i) => s + x * b[i], 0)));
+      const g = J.map(a => a.reduce((s, x, i) => s + x * r[i], 0));
+      let ok = false;
+      for (let tries = 0; tries < 12 && !ok; tries++) {
+        const d = solveN(
+          A.map((row, i) => row.map((v, j) => v + (i === j ? lam * (v || 1e-30) : 0))),
+          g.map(v => -v),
+        );
+        const θn = θ.map((v, k) => v + d[k]);
+        const rn = res(θn);
+        const En = ss(rn);
+        if (En < E) {
+          ok = true;
+          const done = E - En < 1e-9 * E;
+          [θ, r, E] = [θn, rn, En];
+          lam = Math.max(lam / 4, 1e-12);
+          if (done) return θ;
+        } else lam *= 6;
+      }
+      if (!ok) break;
+    }
+    return θ;
+  }
+  /** Normal departure of local point p from the conic (curvature κ, constant k) whose vertex is O, axes X, Y, Z. */
+  function offConic(p, { O, X, Y, Z, κ, k }) {
+    const v = add(p, O, -1);
+    const [x, y, z] = [dot(v, X), dot(v, Y), dot(v, Z)];
+    const r2 = x * x + y * y;
+    const sl = 2 * Optics.dsag(κ, k, r2) * Math.sqrt(r2);
+    return (z - sag(κ, k, r2)) / Math.sqrt(1 + sl * sl);
+  }
+
+  /** Sag and aspheric departure of built surface s over an aperture: { ap, apX } (a radius, or half-widths apX × ap) about
+   *  `at` ([x, y] in loc coordinates; default its centre), from reference `ref` ('bfs', 'edge', 'para', 'base'; see above),
+   *  on an n × n grid. Returns { u, v (the grid's loc x and y, from `at`), sag, dep (n rows of n: z − z(centre), departure;
+   *  NaN off the aperture), cuts { x, y: { t, sag, dep } } (through the centre), fit (the reference: R; a paraboloid's oad,
+   *  its axis's distance from the centre, and tilt, its axis's angle to the parent's, deg; a best-fit sphere's centre, off
+   *  the centre's normal), pv, rms (departure, about its mean), slope (the largest departure gradient, rad), sagPV }; null
+   *  for a segment placed by its normal angle or a paraxial lens. */
+  function sagMap(s, { ap, apX = 0, at = [0, 0], ref = 'bfs', n = 65 } = {}) {
+    if (s.seg || s.para || !(ap > 0)) return null;
+    const rect = apX > 0;
+    const [hx, hy] = rect ? [apX, ap] : [ap, ap];
+    const inside = (u, v) => (rect ? Math.abs(u) <= hx && Math.abs(v) <= hy : u * u + v * v <= ap * ap * (1 + 1e-12));
+    const pt = (u, v) => {
+      const x = at[0] + u;
+      const y = s.d + at[1] + v;
+      return [x, y, Optics.sagXY(s, x, y)];
+    };
+    const P0 = pt(0, 0);
+    const [zx, zy] = Optics.slopeXY(s, P0[0], P0[1]);
+    const N0 = unit([-zx, -zy, 1]);
+    // the tangent frame at the centre: the local frame turned by the least rotation taking its z to the normal there
+    const turn = (a, b) => {
+      const w = cross(a, b);
+      const sn = Math.hypot(...w);
+      return sn ? w.map(v => (v / sn) * Math.atan2(sn, dot(a, b))) : [0, 0, 0];
+    };
+    const w0 = turn([0, 0, 1], N0);
+    const X0 = spin([1, 0, 0], w0);
+    const Y0 = spin([0, 1, 0], w0);
+    const fromT = q => add(add(X0.map(v => v * q[0]), Y0, q[1]), N0, q[2]); // tangent coordinates → local
+    const grid = m => Array.from({ length: m }, (_, i) => -1 + (2 * i) / (m - 1));
+    const samples = m =>
+      grid(m).flatMap(b => grid(m).flatMap(a => (inside(a * hx, b * hy) ? [pt(a * hx, b * hy)] : [])));
+    const rimPts = rect
+      ? grid(17).flatMap(t => [pt(t * hx, -hy), pt(t * hx, hy), pt(-hx, t * hy), pt(hx, t * hy)])
+      : Array.from({ length: 72 }, (_, i) => pt(ap * Math.cos((i * Math.PI) / 36), ap * Math.sin((i * Math.PI) / 36)));
+    // the sphere tangent at the centre through the rim: κ = 2h / |p − P0|² for each rim point, averaged
+    const κE =
+      rimPts.reduce((a, p) => {
+        const d = add(p, P0, -1);
+        return a + (2 * dot(d, N0)) / dot(d, d);
+      }, 0) / rimPts.length;
+    const H = Math.max(hx, hy);
+    // A sphere, θ = [κ, piston, αx, αy]: tangent at the centre, turned about it by α (about X0, Y0), moved along N0.
+    // A paraboloid, θ = [κ, hx, hy, piston, αx, αy]: its point (hx, hy) (off its axis; the azimuth clocks it) put on the
+    // centre (moved along N0) with its normal there along N0 turned by α, by the least rotation. So each parameter is its
+    // own shape (power; astigmatism and coma; tilt; piston), as rigid tilts and sideways moves of a paraboloid are not.
+    const sphere = θ => {
+      const w = add(X0.map(x => x * θ[2]), Y0, θ[3]);
+      return { O: add(P0, N0, θ[1]), X: spin(X0, w), Y: spin(Y0, w), Z: spin(N0, w), κ: θ[0], k: 0 };
+    };
+    const paraboloid = ([κ, hx, hy, pz, ax, ay]) => {
+      const Q = [hx, hy, (κ * (hx * hx + hy * hy)) / 2];
+      const w = turn(unit([-κ * hx, -κ * hy, 1]), spin([0, 0, 1], [ax, ay, 0]));
+      const [X, Y, Z] = [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ].map(e => fromT(spin(e, w)));
+      const O = add(add(add(add(P0, N0, pz), X, -Q[0]), Y, -Q[1]), Z, -Q[2]);
+      return { O, X, Y, Z, κ, k: -1 };
+    };
+    const parentF = { O: [0, 0, 0], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
+    let R; // the reference: a conic posed in the local frame
+    const fit = {};
+    if (ref === 'base') {
+      R = { ...parentF, κ: s.c, k: s.k };
+      fit.R = s.c ? 1 / s.c : Infinity;
+      fit.k = s.k;
+    } else if (ref === 'edge') {
+      R = sphere([κE, 0, 0, 0]);
+      fit.R = κE ? 1 / κE : Infinity;
+    } else {
+      const para = ref === 'para';
+      const pose = para ? paraboloid : sphere;
+      // from the surface's own parent (where the centre lies on it) or the sphere through the rim; fitted on a coarse grid,
+      // then on the grid reported on (so its RMS there is the least)
+      const θ0 = para ? [s.c, P0[0], P0[1], 0, 0, 0] : [κE, 0, 0, 0];
+      const h = para ? [1e-6 / (H * H), 1e-6, 1e-6, 1e-7, 1e-7 / H, 1e-7 / H] : [1e-6 / (H * H), 1e-7, 1e-7 / H, 1e-7 / H];
+      const res = F => t => F.map(p => offConic(p, pose(t))).map(v => (isFinite(v) ? v : 1e3));
+      const θ = levmar(res(samples(n)), levmar(res(samples(Math.min(n, 25))), θ0, h), h, 8);
+      R = pose(θ);
+      fit.R = θ[0] ? 1 / θ[0] : Infinity;
+      if (para) {
+        const v = add(P0, R.O, -1);
+        fit.oad = Math.hypot(dot(v, R.X), dot(v, R.Y));
+        fit.tilt = (Math.acos(Math.min(1, Math.abs(R.Z[2]))) * 180) / Math.PI;
+      } else if (isFinite(fit.R)) {
+        const C = add(R.O, R.Z, fit.R);
+        const d = add(C, P0, -1);
+        fit.centre = [dot(d, X0), dot(d, Y0)];
+      }
+    }
+    const depAt = p => offConic(p, R);
+    const u = grid(n).map(a => a * hx);
+    const v = grid(n).map(b => b * hy);
+    const sagG = v.map(y => u.map(x => (inside(x, y) ? pt(x, y)[2] - P0[2] : NaN)));
+    const depG = v.map(y => u.map(x => (inside(x, y) ? depAt(pt(x, y)) : NaN)));
+    const vals = depG.flat().filter(Number.isFinite);
+    const mean = vals.reduce((a, x) => a + x, 0) / vals.length;
+    const sv = sagG.flat().filter(Number.isFinite);
+    let slope = 0;
+    for (let j = 1; j < n - 1; j++)
+      for (let i = 1; i < n - 1; i++) {
+        const [a, b, c, d] = [depG[j][i - 1], depG[j][i + 1], depG[j - 1][i], depG[j + 1][i]];
+        if ([a, b, c, d].every(Number.isFinite))
+          slope = Math.max(slope, Math.hypot((b - a) / (u[i + 1] - u[i - 1]), (d - c) / (v[j + 1] - v[j - 1])));
+      }
+    const cut = (m, along) => {
+      const t = grid(m).map(a => a * (along ? hy : hx));
+      const ps = t.map(q => (along ? pt(0, q) : pt(q, 0)));
+      return { t, sag: ps.map(p => p[2] - P0[2]), dep: ps.map(depAt) };
+    };
+    return {
+      u,
+      v,
+      sag: sagG,
+      dep: depG,
+      cuts: { x: cut(129, 0), y: cut(129, 1) },
+      fit,
+      pv: Math.max(...vals) - Math.min(...vals),
+      rms: Math.sqrt(vals.reduce((a, x) => a + (x - mean) ** 2, 0) / vals.length),
+      slope,
+      sagPV: Math.max(...sv) - Math.min(...sv),
+      ref,
+    };
+  }
+
   Object.assign(Optics, {
+    sagMap,
     spotsVsLam,
     fwhm1,
     fwhm2,
+    fwhmKDE,
+    bandwidth,
     acrossAxes,
     rayAccess,
     partsFrom,

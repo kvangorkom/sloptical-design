@@ -490,6 +490,11 @@ function syncExtTabs(p, surf, j) {
     m.append(b);
   });
 }
+/** The unit spot sizes are read in (File ▸ Options ▸ Units): an angle on the sky (deg, arcmin, arcsec, rad: through the
+ *  plate scale, so only with fields as angles), else a length (mm, um, m; auto: um). */
+const spotUnit = () =>
+  ANG[opts.uSpot] && !sys.rows[0].R ? opts.uSpot : ['mm', 'um', 'm'].includes(opts.uLat) ? opts.uLat : 'um';
+const UNIT_SYM = { deg: '°', arcmin: '′', arcsec: '″', rad: 'rad', mm: 'mm', um: 'µm', m: 'm' };
 /** The context a script's run(ctx) receives (JSON; lengths in mm, angles in degrees, positions [y, z] in the layout's frame). */
 function extCtx(e, tg) {
   const a = sys.rows[0].ap;
@@ -502,6 +507,7 @@ function extCtx(e, tg) {
     wavelengths_um: sys.lambdas ?? [sys.lambda],
     fields: sys.fields,
     field_unit: sys.rows[0].R ? 'mm' : 'deg',
+    spot_unit: spotUnit(),
     pupil: { semi_diameter: a, beam_R: S.beam },
     surfaces: S.map((q, k) => ({
       index: k,
@@ -705,7 +711,8 @@ $('xCopy').onclick = () => {
 function extControls(p, e) {
   const box = p.el.querySelector('.popE');
   const P = Object.entries(e?.params ?? {});
-  const key = e?.id + JSON.stringify(e?.params) + S.map((_, k) => label(k)).join();
+  const su = UNIT_SYM[spotUnit()]; // ({spot_unit} in a label or title: the spot sizes' unit)
+  const key = e?.id + JSON.stringify(e?.params) + S.map((_, k) => label(k)).join() + su;
   if (box.dataset.k === key) return;
   box.dataset.k = key;
   const esc = escHTML; // (the settings are the script's to name: everything it says is escaped)
@@ -717,7 +724,7 @@ function extControls(p, e) {
   ];
   box.innerHTML = P.map(
     ([k, d]) =>
-      `<label${d.title ? ` title="${esc(d.title)}"` : ''}>${esc(d.label ?? k)} ` +
+      `<label${d.title ? ` title="${esc(String(d.title).replaceAll('{spot_unit}', su))}"` : ''}>${esc(String(d.label ?? k).replaceAll('{spot_unit}', su))} ` +
       (d.type === 'surface'
         ? `<select data-p="${esc(k)}">${optics
             .filter(([o]) => o !== 'pupil' || d.pupil)
