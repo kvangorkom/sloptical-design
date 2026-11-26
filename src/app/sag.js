@@ -4,23 +4,37 @@
 // aperture's centre, with the reference's radius (a paraboloid's off-axis distance and tilt too) and the departure's PV,
 // RMS and steepest slope. Coordinates are the surface's own, as its footprint's: x, and y about the segment centre; sag is
 // along the parent's axis, from the aperture's centre; departures are normal to the reference.
-// Settings: p.sg { show: 'dep' | 'sag', ref: 'bfs' | 'edge' | 'para' | 'base' }; new popups take the last used.
+// Settings: p.sg { show: 'dep' | 'sag', ref: 'bfs' | 'edge' | 'para' | 'oap' | 'base' | 'ff' }; new popups take the last used.
 const SAG_REFS = [
   ['bfs', 'best-fit sphere', 'The sphere of least RMS departure, free in radius and placement'],
-  ['edge', 'sphere through rim', 'The sphere tangent at the aperture’s centre through its rim (on axis: through vertex and edge)'],
-  ['para', 'best-fit paraboloid', 'The paraboloid of least RMS departure, any radius and pose: an off-axis parabola for a segment'],
+  [
+    'edge',
+    'sphere through rim',
+    'The sphere tangent at the aperture’s centre through its rim (on axis: through vertex and edge)',
+  ],
+  [
+    'para',
+    'best-fit paraboloid',
+    'The paraboloid of least RMS departure, any radius and pose: an off-axis parabola for a segment',
+  ],
+  ['oap', 'best-fit off-axis conic', 'The conic of least RMS departure, any radius, conic constant and pose'],
   ['base', 'base conic', 'The surface’s own R and k, without its terms or toroidal sweep: what those add'],
+  [
+    'ff',
+    'freeform alone',
+    'The freeform polynomial’s own sag (along the parent’s axis): what it adds to the rest',
+  ],
 ];
-/** Whether surface i offers the Sag tab: aspheric (k ≠ 0, terms or a toroid), not an ideal lens, a caliball or a segment
+/** Whether surface i offers the Sag tab: aspheric (k ≠ 0, terms, a toroid or a freeform), not an ideal lens, a caliball or a segment
  *  placed by its normal angle. */
 const sagFor = i => {
   const s = S[i];
-  return !!s && !s.para && !s.seg && !s.ball && !!(s.k || s.A || s.tor);
+  return !!s && !s.para && !s.seg && !s.ball && !!(s.k || s.A || s.tor || s.F);
 };
 /** The region sampled on surface i: its clear aperture, else the beam's footprint (every field), round about its centre. */
 function sagAperture(i) {
   const s = S[i];
-  if (s.ap > 0) return { ap: s.ap, apX: s.apX > 0 ? s.apX : 0, at: [0, 0], beam: false };
+  if (s.ap > 0) return { ap: s.ap, apX: s.apX > 0 ? s.apX : 0, at: [...(s.apAt ?? [0, 0])], beam: false };
   const P = sys.fields.flatMap((_, fi) => footprint(i, fi).map(q => q.loc));
   if (!P.length) return null;
   const mid = k => (Math.min(...P.map(p => p[k])) + Math.max(...P.map(p => p[k]))) / 2;
@@ -36,13 +50,16 @@ function renderSag(p, i) {
   } catch {}
   const st = (p.sg ??= { show: 'dep', ref: 'bfs', ...saved });
   const s = S[i];
-  const own = !!(s.A || s.tor); // (the base conic is a reference only when there's more to the surface)
-  if (st.ref === 'base' && !own) st.ref = 'bfs';
-  if (box.dataset.k !== `sag${own}`) {
-    box.dataset.k = `sag${own}`;
+  const own = !!(s.A || s.tor || s.F); // (the base conic is a reference only when there's more to the surface)
+  const ffs = !!s.F;
+  if ((st.ref === 'base' && !own) || (st.ref === 'ff' && !ffs)) st.ref = 'bfs';
+  if (box.dataset.k !== `sag${own}${ffs}`) {
+    box.dataset.k = `sag${own}${ffs}`;
     box.innerHTML =
       `<label title="The surface's sag (along its parent's axis, from the aperture's centre), or its departure from a reference (normal to it)">show <select data-g="show"><option value="dep">departure</option><option value="sag">sag</option></select></label>` +
-      `<label class="sgRef" title="What the departure is taken from">from <select data-g="ref">${SAG_REFS.filter(([v]) => own || v !== 'base')
+      `<label class="sgRef" title="What the departure is taken from">from <select data-g="ref">${SAG_REFS.filter(
+        ([v]) => (own || v !== 'base') && (ffs || v !== 'ff'),
+      )
         .map(([v, t, tip]) => `<option value="${v}" title="${tip}">${t}</option>`)
         .join('')}</select></label>`;
     box.onchange = e => {
@@ -58,8 +75,8 @@ function renderSag(p, i) {
   const A = sagAperture(i);
   // (kept while nothing it depends on changes; a fit takes ~0.2 s, so during a drag the last map stays up, marked, and is
   // fitted again once it ends)
-  const key = JSON.stringify([s.c, s.k, s.A, s.cx, s.tor, s.d, A, st.ref]);
-  const fits = st.show === 'dep' && (st.ref === 'bfs' || st.ref === 'para');
+  const key = JSON.stringify([s.c, s.k, s.A, s.cx, s.tor, s.F, s.d, A, st.ref]);
+  const fits = st.show === 'dep' && (st.ref === 'bfs' || st.ref === 'para' || st.ref === 'oap');
   clearTimeout(p.sgT);
   const stale = p.sgM && p.sgM.key !== key && fits && drag && p.sgM.ref === st.ref;
   if (stale) p.sgT = setTimeout(() => p.el.isConnected && renderPop(p), 150);
@@ -80,7 +97,9 @@ function renderSag(p, i) {
     );
     if (dep)
       notes.push(
-        `${SAG_REFS.find(([v]) => v === st.ref)[1]} R ${isFinite(f.R) ? nf(f.R) : '∞'}${f.k !== undefined ? ` k ${nf(f.k)}` : ''}${f.oad !== undefined ? ` · off-axis ${nf(f.oad)} mm, tilt ${nf(f.tilt)}°` : ''}${f.centre && Math.hypot(...f.centre) > 1e-6 ? ` · centre ${lenText(Math.hypot(...f.centre))} off the normal` : ''}`,
+        st.ref === 'ff'
+          ? 'the freeform polynomial alone, along the parent’s axis'
+          : `${SAG_REFS.find(([v]) => v === st.ref)[1]} R ${isFinite(f.R) ? nf(f.R) : '∞'}${f.k !== undefined ? ` k ${nf(f.k)}` : ''}${f.oad !== undefined ? ` · off-axis ${nf(f.oad)} mm, tilt ${nf(f.tilt)}°` : ''}${f.centre && Math.hypot(...f.centre) > 1e-6 ? ` · centre ${lenText(Math.hypot(...f.centre))} off the normal` : ''}`,
         `departure PV ${lenText(m.pv)} · RMS ${lenText(m.rms)} · max slope ${nf(m.slope * 1e3)} µm/mm`,
       );
   }
@@ -165,6 +184,9 @@ function renderSag(p, i) {
     const i2 = Math.round(((u + hx) / (2 * hx)) * (n - 1));
     const j = Math.round(((v + hy) / (2 * hy)) * (n - 1));
     const z = Z[j]?.[i2];
-    return Number.isFinite(z) && `x ${nf(u + A.at[0])}  y ${nf(v + A.at[1])} mm  ${dep ? 'departure' : 'sag'} ${lenText(z)}`;
+    return (
+      Number.isFinite(z) &&
+      `x ${nf(u + A.at[0])}  y ${nf(v + A.at[1])} mm  ${dep ? 'departure' : 'sag'} ${lenText(z)}`
+    );
   });
 }

@@ -149,6 +149,7 @@ $('tbl').onclick = e => {
   if (act === 'foci') return lk?.ri === i ? hideLock() : showLock(i, el.closest('button'));
   if (act === 'asph') return ak?.ri === i ? hideAsph() : showAsph(i, el.closest('button'));
   if (el.dataset.cfgm !== undefined) return toggleMember(el);
+  if (el.dataset.place !== undefined) return togglePlace(el);
   if (act === 'add') {
     const last = i === R.length - 1;
     const t = last ? (R[i].t ||= 50) : (R[i].t /= 2); // split the gap: downstream stays put

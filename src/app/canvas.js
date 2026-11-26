@@ -44,6 +44,47 @@ function pickFocus(mx, my) {
   });
   return best;
 }
+/** With Stigmatic on, the vertex (its V diamond) of a selected curved mirror imaging perfectly, under screen point (mx, my):
+ *  dragging it reshapes the mirror (Optics.vertexTo; see vertexDrag). Returns the surface index or null. */
+function pickVertex(mx, my) {
+  if (!$('stig').checked) return null;
+  let best = null;
+  let bd = 8;
+  for (const i of selected()) {
+    const s = S[i];
+    if (!s?.mirror || !s.c || s.k > 0 || !(stigLocked(i + 1) || Optics.stigmatic(S, i))) continue;
+    const [x, y] = X(s.V);
+    const d = Math.hypot(x - mx, y - my);
+    if (d <= bd) [bd, best] = [d, i];
+  }
+  return best;
+}
+/** The vertex of Stigmatic mirror i dragged to world point W, from the rows the drag started with: holding foci, moved
+ *  along its incoming beam onto the confocal conic with that vertex (its lock reshapes it, everything after stays);
+ *  following, reshaped where it is, its image (or, collimating, its beam out) moved, and everything after carried with
+ *  it (stigCarry, from the shape it now has). Returns false where no conic does. */
+function vertexDrag(i, W) {
+  const R0 = drag.rows0;
+  const S0 = drag.S0;
+  const res = Optics.vertexTo(S0, i, W, stigMode());
+  if (!res) return false;
+  if (res.hit) {
+    sys.rows = Optics.moveOptic(R0, i, res.hit, { along: true });
+    return true;
+  }
+  const R = structuredClone(R0);
+  const L = R[i + 1].lock;
+  const n = L.f1?.at === 'in' ? 'f2' : 'f1'; // the image's pin (the lock swaps them for a hyperboloid's far branch)
+  const P = S0[i].P;
+  if (res.out) {
+    const was = L[n].ride ? Optics.fromRide(S0, i, L[n].ride) : Optics.add(P, L[n].u ?? S0[i].uOut);
+    const sg = Optics.dot(Optics.add(was, P, -1), S0[i].uOut) < 0 ? -1 : 1; // (its direction, either way along the beam)
+    L[n] = { at: 'inf', ride: Optics.toRide(S0, i, Optics.add(P, res.out.map(v => sg * v))) };
+  } else L[n] = { at: 'pt', ride: Optics.toRide(S0, i, res.image) };
+  Optics.applySolves(R); // (its new shape: what tells stigCarry it was edited)
+  sys.rows = R;
+  return true;
+}
 /** A plain plane right after row ri sitting on point F (within tol mm) is that conic's focal plane: its distance out gets a
  *  focus solve, so the plane follows the image wherever it is dragged. */
 function stickPlane(ri, F, tol, rows = sys.rows, St = S) {
@@ -201,6 +242,22 @@ cv.onpointerdown = e => {
     };
     return cv.setPointerCapture(e.pointerId);
   }
+  const vi = !h && !tool ? pickVertex(e.offsetX, e.offsetY) : null;
+  if (vi !== null) {
+    commit();
+    if (!stigLocked(vi + 1)) stigTake(vi + 1, S); // (imaging perfectly but not locked: as a drag of it takes the lock)
+    const V = S[vi].V;
+    drag = {
+      x: e.offsetX,
+      y: e.offsetY,
+      moved: false,
+      vertex: vi,
+      rows0: structuredClone(sys.rows),
+      S0: Optics.build(sys.rows),
+      grab: world(e, V).map((v, k) => v - V[k]),
+    };
+    return cv.setPointerCapture(e.pointerId);
+  }
   if (tool && !side) return toast('Shapes are drawn in the x view (press 1)');
   if (tool) {
     commit(); // start a new shape at the pointer
@@ -216,7 +273,7 @@ cv.onpointerdown = e => {
     return cv.setPointerCapture(e.pointerId);
   }
   const t = pick(e.offsetX, e.offsetY);
-  const sp = t?.i === undefined && side && pickShape(e.offsetX, e.offsetY); // (shapes are edited in the x view)
+  const sp = t?.i === undefined && pickShape(e.offsetX, e.offsetY); // (any view: see SH.facing)
   if (sp) {
     commit();
     selectShape(sp.k);
@@ -228,7 +285,7 @@ cv.onpointerdown = e => {
       shape: sp.k,
       part: sp.part,
       sh0: structuredClone(sys.shapes[sp.k]),
-      w0: w,
+      w0: world(e, SH.centre(sys.shapes[sp.k])), // (3D views: moved in the plane through it facing the viewer)
     };
     return cv.setPointerCapture(e.pointerId);
   }
@@ -261,10 +318,27 @@ cv.onpointermove = e => {
       return orbitBy(-dx * 0.4, dy * 0.4);
     }
     if (drag.shape !== undefined) {
-      const [, y, z] = world(e);
-      reshape(sys.shapes[drag.shape], drag, z, y, e.shiftKey);
+      const p = drag.part === 'body' ? world(e, drag.w0) : SH.onPlane(drag.sh0, e);
+      reshape(sys.shapes[drag.shape], drag, p, e.shiftKey);
       setHov(null);
       return update();
+    }
+    if (drag.vertex !== undefined) {
+      const i = drag.vertex;
+      const V = drag.S0[i].V;
+      const ok = vertexDrag(
+        i,
+        world(e, V).map((v, k) => v - drag.grab[k]),
+      );
+      setHov(null);
+      cv.style.cursor = 'grabbing';
+      if (!ok) return toast(`${label(i)}: no conic images perfectly with its vertex there`);
+      update();
+      const r = sys.rows[i + 1];
+      const bad = fails.has(i + 1 + 'lock');
+      return toast(
+        `${label(i)}: R ${nf(r.R)}, k ${nf(r.k)} (${stigMode() === 'follow' ? 'its image moved' : 'foci held'})${bad ? ' · can’t hold it there' : ''}`,
+      );
     }
     if (drag.focus) {
       const { ri, n } = drag.focus;
@@ -342,7 +416,7 @@ cv.onpointermove = e => {
   const t = pick(e.offsetX, e.offsetY);
   cv.style.cursor = tool
     ? 'crosshair'
-    : pickFocus(e.offsetX, e.offsetY)
+    : pickFocus(e.offsetX, e.offsetY) || pickVertex(e.offsetX, e.offsetY) !== null
       ? 'move'
       : t?.i !== undefined
         ? 'grab'
@@ -358,6 +432,12 @@ cv.onpointerup = e => {
   if (drag?.orbit) {
     drag = null;
     cv.style.cursor = '';
+    return;
+  }
+  if (drag?.vertex !== undefined && drag.moved) {
+    commit();
+    drag = null;
+    cv.style.cursor = 'move';
     return;
   }
   if (drag?.focus && drag.moved) {

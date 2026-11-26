@@ -254,14 +254,15 @@ $('oaRow').onclick = e => {
   commit();
   const ri = +jt.closest('tr').dataset.i;
   const r = sys.rows[ri];
-  const dormant = r.oa === 'angle' && (r.asph || typeof r.Rx === 'number'); // (terms a segment by angle ignored: dropped)
-  if (!Optics.offAxisAs(sys.rows, ri, m)) // (other configurations convert theirs as update writes it back: offAxisOthers)
+  const dormant = r.oa === 'angle' && (r.asph || typeof r.Rx === 'number' || r.ff); // (terms a segment by angle ignored: dropped)
+  if (!Optics.offAxisAs(sys.rows, ri, m))
+    // (other configurations convert theirs as update writes it back: offAxisOthers)
     return toast(
       m === 'height'
         ? `${label(ri - 1)}: no height reaches past 90°`
         : !r.R
           ? `${label(ri - 1)} is flat: it has no normal angle`
-          : `${label(ri - 1)} has asphere terms or a toroid’s Rx: a segment placed by angle is a pure conic`,
+          : `${label(ri - 1)} has asphere terms, a toroid’s Rx or a freeform: a segment placed by angle is a pure conic`,
     );
   jt.value = show('d', r.d);
   jt.dataset.orig = jt.value;
@@ -271,7 +272,9 @@ $('oaRow').onclick = e => {
   if (asp) asp.textContent = asphCell(r);
   toast(
     `${label(ri - 1)}: off-axis as ${m === 'angle' ? 'the normal angle' : 'a height'}` +
-      (dormant ? '. Its asphere terms and toroid Rx, which placed by angle it ignored, are dropped (undo keeps them)' : ''),
+      (dormant
+        ? '. Its asphere terms, toroid Rx and freeform, which placed by angle it ignored, are dropped (undo keeps them)'
+        : ''),
     !!dormant,
   );
 };

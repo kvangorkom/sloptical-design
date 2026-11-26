@@ -24,9 +24,14 @@
 //   • `Rx` makes it a toroid, as Zemax's Toroidal surface: R, k and asph (in y alone) are the y–z curve, swept about an
 //     axis parallel to the surface's y at Rx from the vertex (its radius of rotation, the curvature across, in x;
 //     0: none, a cylinder along x). Met the same way; R alone acts in the solves, as on any surface.
+//   • `ff` adds a freeform: a polynomial in the parent-vertex x and y (XY monomials, or Zernike Standard terms), about its
+//     centre `at` (default [0, d], the segment's centre) over its normalisation radius `norm`, turned by `rot` (see conic.js,
+//     ffBuild). Not with oa 'angle', nor on a paraxial lens. Met as an asphere is (a ray whose meeting can't be found is
+//     lost: the surface counts them, `unmet`). Foci, locks and Stigmatic act on the base conic alone.
 //   • `n` is the index after a refracting surface. Mirrors keep the index. `ap` > 0 vignettes rays: a round aperture of
 //     that radius about the segment centre, or with `apX` > 0 a rectangular one, half-widths apX along the surface's x
-//     and ap along its y.
+//     and ap along its y. `apAt` [x, y] moves its centre off the segment centre (in a ray's loc on it: hardware met off its
+//     centre, as fixed hardware places it for another configuration's light, or a Zemax aperture decenter).
 //   • A `paraxial` surface is an ideal thin lens of focal length `f` (in air; 0: no power), flat whatever its R: a ray's
 //     slopes across it (its direction tangents, in the surface's frame) change as n′·tan′ = n·tan − h/f (h its height there),
 //     as OpticStudio's Paraxial surface does, so a collimated beam at any angle focuses perfectly on the focal plane. The path
@@ -68,6 +73,8 @@
     sagXY,
     slopeXY,
     asphA,
+    ffBuild,
+    ffEval,
   } = Optics;
 
   /** Whether a design uses the third dimension (a tiltY or clock, a grating whose turned grooves send the light out of the
@@ -82,20 +89,60 @@
         [r.lock?.f1, r.lock?.f2].some(t => t?.p?.length === 3),
     );
 
-  /** Where the line P + τD (local) meets asphere or toroid s: Newton's method on sagXY(x, y) − z from τ (the conic's
-   *  root). NaN if it doesn't converge (the line misses, or leaves the surface's domain). */
-  function onAsphere(s, P, D, τ) {
+  /** Where the line P + τD (local) meets asphere, toroid or freeform s, from τ (the conic's root): Newton's method on
+   *  g(τ) = sagXY(x, y) − z; if that fails (a steep freeform: it may wander or cycle), the nearest sign change of g found
+   *  stepping out both ways from τ in growing steps, then bisection and Newton within it. So the meeting is the one nearest
+   *  the conic's. NaN if neither converges (the line misses, or leaves the surface's domain). */
+  function onAsphere(s, P, D, τ0) {
+    const g = τ => sagXY(s, P[0] + D[0] * τ, P[1] + D[1] * τ) - P[2] - D[2] * τ;
+    const dg = τ => {
+      const [zx, zy] = slopeXY(s, P[0] + D[0] * τ, P[1] + D[1] * τ);
+      return zx * D[0] + zy * D[1] - D[2];
+    };
+    const tol = τ => 1e-13 * (1 + Math.abs(τ));
+    let τ = τ0;
     for (let it = 0; it < 40; it++) {
-      const x = P[0] + D[0] * τ;
-      const y = P[1] + D[1] * τ;
-      const F = sagXY(s, x, y) - P[2] - D[2] * τ;
-      const [zx, zy] = slopeXY(s, x, y);
-      const dτ = F / (zx * D[0] + zy * D[1] - D[2]);
-      if (!isFinite(dτ)) return NaN;
+      const dτ = g(τ) / dg(τ);
+      if (!isFinite(dτ)) break;
       τ -= dτ;
-      if (Math.abs(dτ) < 1e-13 * (1 + Math.abs(τ))) return τ;
+      if (Math.abs(dτ) < tol(τ)) return τ;
     }
-    return NaN;
+    if (!s.F) return NaN;
+    // bracket: the nearest sign change of g, stepping out from τ0 (steps from 1 µm, doubling, to 1e4 × the surface's scale)
+    const g0 = g(τ0);
+    if (!isFinite(g0)) return NaN;
+    if (!g0) return τ0;
+    let a = NaN;
+    let b = NaN;
+    for (let h = 1e-3, prev = [τ0, τ0]; h < 1e4 * (1 + s.F.Rn) && isNaN(a); h *= 2) {
+      for (const [k, sg] of [
+        [0, 1],
+        [1, -1],
+      ]) {
+        const t = τ0 + sg * h;
+        const v = g(t);
+        if (isFinite(v) && Math.sign(v) !== Math.sign(g0)) {
+          [a, b] = [prev[k], t];
+          break;
+        }
+        prev[k] = t;
+      }
+    }
+    if (isNaN(a)) return NaN;
+    let ga = g(a);
+    for (let it = 0; it < 200 && Math.abs(b - a) > tol(b); it++) {
+      const m = (a + b) / 2;
+      const gm = g(m);
+      if (Math.sign(gm) === Math.sign(ga)) [a, ga] = [m, gm];
+      else b = m;
+    }
+    τ = (a + b) / 2;
+    for (let it = 0; it < 5; it++) {
+      const dτ = g(τ) / dg(τ);
+      if (!isFinite(dτ) || Math.abs(dτ) > Math.abs(b - a) + tol(τ)) break;
+      τ -= dτ;
+    }
+    return Math.abs(g(τ)) < 1e-9 * (1 + Math.abs(τ)) ? τ : NaN;
   }
 
   /** The wave going on into an isotropic medium of index n2 with tangential wave vector t, onward along unit normal m:
@@ -162,11 +209,18 @@
     const far = τ => (isFinite(s.zM) ? Math.hypot(...add(add(P, D, τ), M, -1)) : Math.abs(τ));
     if (!ts.length) return null;
     let τ = ts.reduce((a, b) => (far(b) < far(a) ? b : a));
-    const free = s.A || s.tor; // (not a conic alone)
-    if (free && !isFinite((τ = onAsphere(s, P, D, τ)))) return null;
+    const free = s.A || s.tor || s.F; // (not a conic alone)
+    if (free && !isFinite((τ = onAsphere(s, P, D, τ)))) {
+      if (s.F) s.unmet = (s.unmet || 0) + 1; // (a freeform the ray couldn't be found on: the lost-rays note says so)
+      return null;
+    }
     const L = add(P, D, τ);
     const loc = locL(s, L);
-    const out = s.apX > 0 ? Math.abs(loc[0]) > s.apX || Math.abs(loc[1]) > s.ap : Math.hypot(...loc) > s.ap;
+    const [ax, ay] = s.apAt ?? [0, 0]; // (the aperture's centre, off the segment centre)
+    const out =
+      s.apX > 0
+        ? Math.abs(loc[0] - ax) > s.apX || Math.abs(loc[1] - ay) > s.ap
+        : Math.hypot(loc[0] - ax, loc[1] - ay) > s.ap;
     if ((s.ap > 0 && out) || !isFinite(L[2])) return null;
     if (s.para) return lens(s, L, D, n, opl + nr * τ, loc, back);
     let N = unit(free ? [...slopeXY(s, L[0], L[1]), -1] : [c * L[0], c * L[1], c * K * L[2] - 1]);
@@ -307,7 +361,14 @@
       const seg = r.oa === 'angle';
       const A = !seg && !para ? asphA(r.asph) : null; // (asphere terms, by power)
       const tor = !seg && !para && typeof r.Rx === 'number'; // a toroid: its radius of rotation (0: a cylinder)
-      const [yM, zM] = seg ? (c ? atAngle(c, r.k, r.d) : [0, 0]) : [r.d, sag(c, r.k, r.d * r.d, A)]; // the segment centre, local
+      const cx = tor && r.Rx ? 1 / r.Rx : 0;
+      // a freeform's polynomial (about the segment centre by default)
+      const F = !seg && !para ? ffBuild(r.ff, r.d, { c, k: r.k, A, tor, cx }) : null;
+      const [yM, zM] = seg
+        ? c
+          ? atAngle(c, r.k, r.d)
+          : [0, 0]
+        : [r.d, F ? sagXY({ c, k: r.k, A, tor, cx, F }, 0, r.d) : sag(c, r.k, r.d * r.d, A)]; // the segment centre, local
       const at = pv?.at;
       const three = r.tiltY || r.clock || fx[0] !== 1 || fx[1] !== 0 || fx[2] !== 0;
       let s;
@@ -359,7 +420,8 @@
         seg,
         A,
         tor,
-        cx: tor && r.Rx ? 1 / r.Rx : 0,
+        cx,
+        F,
         uIn: ray.u,
         exIn: fx,
         eyIn: fy,
@@ -492,6 +554,29 @@
 
   const fieldText = f => (Array.isArray(f) ? `(${f[0]}, ${f[1]})` : String(f));
 
+  /** Sets `reach` on each of S's tangent-frame freeforms without an aperture: how far from its centre (mm) the light
+   *  meets it, by 16 rim rays of the pupil (radius ap) at each field, so a refit in its parent's frame (ffParent) spans the
+   *  light rather than its normalisation radius (OpticStudio's is often far larger). Returns S. */
+  function ffReach(S, ap, fields = [0]) {
+    const at = S.flatMap((s, i) => (s.F?.tan && !(s.ap > 0) ? [i] : []));
+    if (!at.length || !(ap > 0)) return S;
+    const m = {};
+    for (const f of fields)
+      for (let a = 0; a < 16; a++) {
+        const φ = (a * Math.PI) / 8;
+        const T = trace(S, ap * Math.cos(φ), ap * Math.sin(φ), f, at.at(-1) + 1);
+        for (const i of at) {
+          const h = T[i];
+          if (!h) continue;
+          const F = S[i].F;
+          const r = Math.hypot(h.loc[0] - F.x0, h.loc[1] + (S[i].d || 0) - F.y0);
+          m[i] = Math.max(m[i] ?? 0, r);
+        }
+      }
+    for (const i of at) if (m[i] > 0) S[i].reach = m[i];
+    return S;
+  }
+
   Object.assign(Optics, {
     is3D,
     hit,
@@ -506,6 +591,7 @@
     bundle,
     parseFields,
     fieldText,
+    ffReach,
   });
   if (typeof module === 'object') module.exports = Optics;
 })(typeof module === 'object' ? require('./conic.js') : globalThis.Optics);

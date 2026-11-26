@@ -579,7 +579,10 @@ function renderPop(p, sub) {
     const all = ds.flatMap(d => d.st.map(q => q.xy));
     const spot = mode === 'spot';
     const apR = surf && !spot ? S[i].ap : 0;
-    const c = (spot || !apR) && all.length ? Optics.spot(all) : { cx: 0, cy: 0, rms: 0 }; // centre: aperture, else beam
+    const c =
+      (spot || !apR) && all.length
+        ? Optics.spot(all)
+        : { cx: (apR && S[i].apAt?.[0]) || 0, cy: (apR && S[i].apAt?.[1]) || 0, rms: 0 }; // centre: aperture, else beam
     // the Airy disk at each wavelength (of each configuration), 0.61 λ/NA, its NA from that wavelength's rays, on that
     // wavelength's own spot
     const airy = !(spot && sys.airy)

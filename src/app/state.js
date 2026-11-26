@@ -374,7 +374,8 @@ function layout() {
       [lo, hi] = [c - r, c + r];
     } // which can lie across the meridian
     const m = Math.max(0.05 * (hi - lo), a / 20);
-    [s.y0, s.y1] = s.ap ? [-s.ap, s.ap] : ys.length ? [lo - m, hi + m] : [-a / 20, a / 20];
+    const ay = s.apAt?.[1] ?? 0; // (an aperture off the segment centre)
+    [s.y0, s.y1] = s.ap ? [ay - s.ap, ay + s.ap] : ys.length ? [lo - m, hi + m] : [-a / 20, a / 20];
     if (s.ball) [s.y0, s.y1] = [-0.999 / Math.abs(s.c), 0.999 / Math.abs(s.c)]; // (a caliball: the whole ball, whatever meets it)
     s.prof = Optics.profile(s, s.y0, s.y1);
   });
@@ -508,7 +509,9 @@ function quickLook() {
     .map(([f, L, n]) => {
       const at = new Map(); // where they are lost: the surfaces that stop them, the most first
       L.forEach(r => at.set(r.length - 1, (at.get(r.length - 1) ?? 0) + 1));
-      const who = [...at].sort((p, q) => q[1] - p[1]).map(([i]) => label(i));
+      const who = [...at]
+        .sort((p, q) => q[1] - p[1])
+        .map(([i]) => label(i) + (S[i]?.unmet ? ' (some miss its freeform)' : '')); // (S[i].unmet: rays the trace couldn't land on it)
       return `${fl(f)}: ${Math.max(1, Math.round((100 * L.length) / n))}% of rays lost at ${who.slice(0, 2).join(', ')}${who.length > 2 ? ', …' : ''}`;
     });
   const solves = sys.rows.flatMap((r, ri) =>
@@ -521,9 +524,16 @@ function quickLook() {
       f =>
         `${label(parseInt(f) - 1)}: pinned foci can’t be held by varying ${(sys.rows[parseInt(f)].lock.vary ?? []).map(vname).join(', ') || 'nothing'}`,
     );
+  const unplaced = sys.configs?.fixed
+    ? Optics.unplaced(sys, sys.configs.active).map(id => {
+        const ri = sys.rows.findIndex(r => r.id === id);
+        return `${label(ri - 1)}: this configuration’s light misses it where the configuration placing it has it (it follows its own beam here)`;
+      })
+    : [];
   const warn = [
     ...lost,
     ...held,
+    ...unplaced,
     ...(solves.length > 1 && fails.has('fight')
       ? [
           `${solves.length} solves and locks active (${solves.join(', ')}) don’t settle: they run in row order and fight`,

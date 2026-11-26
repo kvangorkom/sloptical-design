@@ -83,6 +83,7 @@ function syncCells(root = $('tbl')) {
       p === undefined ? '' : `Swings about ${el.textContent.slice(2)} from ${fmt(rowOf(el).pivot.ref)}°`;
   });
   markConfigCells(root);
+  markPlacedCells(root);
 }
 const unsolve = el => {
   const r = rowOf(el);

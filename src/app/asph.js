@@ -3,11 +3,19 @@
 // solves the terms (from A3) of the surfaces marked Vary for the smallest spot on the last surface over every field and
 // wavelength: its RMS radius, or its RMS spread or FWHM along x, y or the dispersion (a spectrograph's resolving power). A toroid (row.Rx, its radius of rotation, as Zemax's Toroidal surface): R, k and the terms are its y–z
 // curve's, in y alone, swept about an axis parallel to the surface's y at Rx (0: none, a cylinder); Optimize can vary Rx.
+// Freeform (row.ff { type 'xy' | 'zern', norm, at, rot, c }): a polynomial in x and y over the normalisation radius, XY
+// monomials or Zernike Standard terms (Noll), added to the rest; row.ffVary lists the terms Optimize solves.
 // Foci, locks and Stigmatic act on the conic alone: with Stigmatic on, a mirror that images perfectly takes no terms.
 let ak = null; // the open popover: { ri, anchor }
 let aHold = true; // Optimize keeps the focal plane (and every surface after a varied one) where it is
 let aBy = 'rms'; // what Optimize makes smallest: the spot's 'rms' or 'fwhm' (Optics.optimizeAsph's by),
 let aAlong = 'r'; // round or along 'x', 'y', 'e' (the dispersion; its along). FWHM is along a direction only
+// along the dispersion (a spectrograph): per resolution element (units 'R'), the spread across held under aAcross µm
+// (0: not held), the detector's tilt varied, and the other configurations met by the same optics (fixedHardware)
+let aUnitsR = true;
+let aAcross = 20;
+let aRetilt = false;
+let aCfgs = true;
 const aOff = new Set(); // the wavelengths (µm) Optimize leaves out (so one added later is in)
 /** The design's wavelengths Optimize uses: those not left out. */
 const aLams = () => (sys.lambdas ?? [sys.lambda]).filter(l => !aOff.has(l));
@@ -15,6 +23,27 @@ const aLams = () => (sys.lambdas ?? [sys.lambda]).filter(l => !aOff.has(l));
 const aSize = (by, along) =>
   `${by === 'fwhm' ? 'FWHM' : 'RMS'} ${along === 'r' ? 'spot' : `${by === 'fwhm' ? '' : 'spread '}along ${{ x: 'x', y: 'y', e: 'the dispersion' }[along]}`}`;
 const AMAX = 18; // (the highest power offered)
+let aFF = { order: 4, sym: '' }; // the freeform terms shown (to that order, of that symmetry: 'x' even in x, 'y' in y)
+const SUP = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+const sup = n => (n > 1 ? String(n).replace(/\d/g, d => SUP[d]) : '');
+/** A freeform term's name: x²y for '2,1', Z5 for Noll 5. */
+const ffName = (type, k) => {
+  if (type === 'zern') return `Z${k}`;
+  const [i, j] = k.split(',').map(Number);
+  return (i ? 'x' + sup(i) : '') + (j ? 'y' + sup(j) : '') || '1';
+};
+/** The freeform terms shown for row r: from the 2nd order to the order shown, of the symmetry shown, and any it has or
+ *  varies; in order (by degree, as ffKeys lists them). */
+function ffShown(r) {
+  const { type, c = {} } = r.ff;
+  const has = [...Object.keys(c), ...(r.ffVary ?? [])];
+  const top = Math.max(aFF.order, ...has.map(k => Optics.ffOrder(type, k)));
+  const all = Optics.ffKeys(type, { order: top, from: 0 });
+  const K = new Set([...Optics.ffKeys(type, { order: aFF.order, sym: aFF.sym || null }), ...has]);
+  return all.filter(k => K.has(k));
+}
+/** The freeform terms Vary all takes: those shown from the 2nd order (piston and tilt are the surface's placement). */
+const ffAll = r => Optics.ffKeys(r.ff.type, { order: aFF.order, sym: aFF.sym || null });
 /** Row r's terms, { p: a } (zeros hold the terms shown). */
 const asphT = r => Optics.asphTerms(r.asph);
 /** Whether row r is a toroid. */
@@ -36,20 +65,28 @@ function asphNo(ri) {
   const r = sys.rows[ri];
   if (r.type === 'paraxial') return 'An ideal lens has no surface shape.';
   if (r.oa === 'angle') return 'Not for a segment placed by its normal angle: give its off-axis as a height.';
-  if ($('stig').checked && Optics.stigmatic(S, ri - 1) && !Optics.asphA(r.asph) && !isTor(r))
+  if ($('stig').checked && Optics.stigmatic(S, ri - 1) && !Optics.asphA(r.asph) && !isTor(r) && !r.ff)
     return 'Stigmatic is on and this mirror images perfectly as a pure conic: turn Stigmatic off to add terms.';
   return '';
 }
-/** The Asph cell's label: T for a toroid, the number of terms in use, * when Optimize varies some; or —. */
+/** The Asph cell's label: T for a toroid, the number of terms in use, FF for a freeform, * when Optimize varies some; or
+ *  —. */
 const asphCell = r => {
   const n = Object.values(asphT(r)).filter(v => v).length;
-  const t = `${isTor(r) ? 'T' : ''}${n || ''}${r.asphVary || (isTor(r) && (r.RxVary || r.RVary)) ? '*' : ''}`;
+  const ff = Optics.hasFF(r) ? (n || isTor(r) ? '+FF' : 'FF') : '';
+  const vary = r.asphVary || (isTor(r) && (r.RxVary || r.RVary)) || (r.ff && r.ffVary?.length);
+  const t = `${isTor(r) ? 'T' : ''}${n || ''}${ff}${vary ? '*' : ''}`;
   return t || '—';
 };
 function showAsph(ri, anchor) {
   hideLock();
   hideJog();
   ak = { ri, anchor };
+  const f = sys.rows[ri]?.ff;
+  aFF = {
+    order: Math.max(4, ...(f ? Object.keys(f.c ?? {}).map(k => Optics.ffOrder(f.type, k)) : [])),
+    sym: '',
+  };
   hostFor($('asph'), anchor);
   $('asph').hidden = false;
   renderAsph();
@@ -94,6 +131,7 @@ function renderAsph(msg = '') {
         `<label title="${rOwned(r) ? 'R is solved or held by a focus lock' : 'Optimize solves R too: the y–z curve’s radius, the curvature in y (with the focal plane kept, off the axis, only with the terms varied as well)'}"><input type="checkbox" data-a="ryvary"${r.RVary && !rOwned(r) ? ' checked' : ''}${no || rOwned(r) ? ' disabled' : ''}> Vary R</label>`
       : '') +
     `</div>` +
+    ffHTML(r, no) +
     `<div class="aR"><button data-a="opt" title="Solve the terms (and toroids' Rx and R) of every surface marked Vary for the smallest spot on the last surface (the size chosen below), over every field and wavelength, each about its own centroid">Optimize</button>` +
     `<label title="Keep the path of the axis ray, and so every surface after this one and the focal plane where they are: the terms may not tilt a surface where the ray meets it (off its axis, that re-aims what follows)"><input type="checkbox" data-a="hold"${aHold ? ' checked' : ''}> keep the focal plane</label>` +
     `<label title="${solved ? 'The distance into the last surface is solved already' : aHold ? 'The focal plane is kept' : 'Let the distance into the last surface (the focus) vary too'}"><input type="checkbox" id="aFocus"${$('aFocus')?.checked && !solved && !aHold ? ' checked' : ''}${solved || aHold ? ' disabled' : ''}> and refocus</label></div>` +
@@ -114,6 +152,15 @@ function renderAsph(msg = '') {
           `<option value="${v}"${aAlong === v ? ' selected' : ''}${v === 'r' && aBy === 'fwhm' ? ' disabled' : ''}>${t}</option>`,
       )
       .join('')}</select></label></div>` +
+    (aAlong === 'e'
+      ? `<div class="aR"><label title="Each wavelength's spread over λ dx/dλ: its resolution elements (1/R), so every wavelength counts alike however far the spectrum spreads it"><input type="checkbox" data-a="unitsR"${aUnitsR ? ' checked' : ''}> per resolution element</label>` +
+        `<label title="Hold each spot's RMS spread across the dispersion under this (µm; 0 = not held): measured along the dispersion alone, Optimize can narrow a line by smearing it sideways, e.g. into a Wollaston's other spectrum">across ≤ <input class="aV" data-a="across" inputmode="decimal" autocomplete="off" value="${aAcross || ''}" placeholder="0" style="width:4em"> µm</label>` +
+        `<label title="Let the last surface's tilt and tiltY vary too: a detector following a tilted focal surface"><input type="checkbox" data-a="retilt"${aRetilt ? ' checked' : ''}> tilt the detector</label>` +
+        (aOthers().length
+          ? `<label title="Measure ${aOthers().map(k => escHTML(sys.configs.list[k].name)).join(', ')} too, through this configuration's optics where it puts them (the same hardware, as a Wollaston's two beams meet it)${sys.configs.fixed ? '; surfaces that follow each one’s beam stay on its own' : ''}"><input type="checkbox" data-a="cfgs"${aCfgs ? ' checked' : ''}> with ${aOthers().length === 1 ? escHTML(sys.configs.list[aOthers()[0]].name) : `${aOthers().length} configurations`} (same hardware)</label>`
+          : '') +
+        `</div>`
+      : '') +
     ((sys.lambdas ?? []).length > 1
       ? `<div class="aR aL" title="The wavelengths Optimize makes the spot smallest at (each about its own centroid); the optics stay placed by the primary one">λ ${sys.lambdas
           .map(
@@ -124,6 +171,79 @@ function renderAsph(msg = '') {
       : '') +
     `<div class="lkS" role="status">${escHTML(msg || no)}</div>`;
 }
+/** The popover's Freeform section for row r (no: why it can't have one). */
+function ffHTML(r, no) {
+  const f = r.ff;
+  const dis = no ? ' disabled' : '';
+  let h = `<div class="aR"><label title="A freeform: a polynomial in x and y over a normalisation radius (about the segment's centre), XY monomials (Zemax's Extended Polynomial) or Zernike Standard terms (Zernike Standard Sag), added to the rest of the surface's sag along its parent's axis"><input type="checkbox" data-a="ff"${f ? ' checked' : ''}${dis}> Freeform</label>`;
+  if (!f) return h + '</div>';
+  const at = f.at ? ` · centre ${nf(f.at[0])}, ${nf(f.at[1])}` : '';
+  const rot = f.rot ? ` · turned ${nf(f.rot)}°` : '';
+  const tan = f.frame === 'tangent';
+  h +=
+    `<select data-a="fftype" title="XY monomials xⁱyʲ, or Zernike Standard terms (Noll order), in x and y over the normalisation radius: changing it rewrites the same surface in the other's terms"${dis}><option value="xy"${f.type !== 'zern' ? ' selected' : ''}>XY</option><option value="zern"${f.type === 'zern' ? ' selected' : ''}${tan ? ' disabled' : ''}>Zernike</option></select>` +
+    `<select data-a="ffframe" title="Where the polynomial lies: in the parent's x–y, added along its axis (Extended Polynomial, Zernike Standard Sag), or in the plane tangent to the parent at the centre, added along its normal (OpticStudio's Off-Axis Conic Freeform; XY only). With terms, the tangent plane's are refitted in the parent's frame (to ~0.1 nm); the other way, set the frame before the terms"${dis}><option value=""${tan ? '' : ' selected'}>parent's x–y</option><option value="tangent"${tan ? ' selected' : ''}${!tan && (f.type === 'zern' || Object.values(f.c ?? {}).some(v => v)) ? ' disabled' : ''}>tangent plane</option></select>` +
+    `<label title="Normalisation radius (mm): x and y are divided by it, so a term's coefficient is its sag at that distance">norm<input class="aFn" inputmode="decimal" autocomplete="off" value="${fmt(f.norm)}"${dis}></label>` +
+    `<small>${at}${rot}</small></div>` +
+    `<div class="aR"><label title="The terms shown, to this order (i + j, or a Zernike's radial order); Vary all takes them">order <select data-a="ford">${[
+      2, 3, 4, 5, 6, 7, 8, 9, 10,
+    ]
+      .map(o => `<option${o === aFF.order ? ' selected' : ''}>${o}</option>`)
+      .join('')}</select></label>` +
+    `<label title="The terms shown and varied: all, or those even in x (x → −x: a surface mirror-symmetric about the y–z plane, the plane of an off-axis system), or even in y">symmetry <select data-a="fsym">${[
+      ['', 'none'],
+      ['x', 'even in x'],
+      ['y', 'even in y'],
+    ]
+      .map(([v, t]) => `<option value="${v}"${aFF.sym === v ? ' selected' : ''}>${t}</option>`)
+      .join('')}</select></label>` +
+    `<button data-a="fall" title="Vary every term shown from the 2nd order (piston and tilt place the surface), or none"${dis}>${ffAll(r).every(k => r.ffVary?.includes(k)) ? 'Vary none' : 'Vary all'}</button>` +
+    `<button data-a="fclr" title="Set every term to zero"${dis}>Clear</button></div>` +
+    `<div class="aT aF">${ffShown(r)
+      .map(
+        k =>
+          `<label title="${f.type === 'zern' ? `Zernike Standard term ${k} (Noll)` : 'x and y over the normalisation radius'}; tick to vary"><input type="checkbox" data-fv="${k}"${r.ffVary?.includes(k) ? ' checked' : ''}${dis}>${ffName(f.type, k)}<input class="fV" data-fk="${k}" inputmode="decimal" autocomplete="off" value="${f.c?.[k] ? fmt(f.c[k]) : ''}" placeholder="0"${dis}></label>`,
+      )
+      .join('')}</div>`;
+  return h;
+}
+/** Rewrite row r's freeform in the other kind of terms (exact: the same polynomial), its varied terms those of the
+ *  order shown. */
+function ffRetype(r, type) {
+  const f = r.ff;
+  const P = Optics.ffPoly(f);
+  const c = {};
+  if (P && type === 'zern') {
+    const Z = Optics.zernOf(P);
+    const big = Math.max(...Z.map(Math.abs));
+    Z.forEach((a, j) => j && Math.abs(a) > 1e-14 * big && (c[j] = a));
+  } else if (P) {
+    const big = Math.max(...P.flat().map(Math.abs));
+    P.forEach((row, i) => row.forEach((a, j) => Math.abs(a) > 1e-14 * big && (c[`${i},${j}`] = a)));
+  }
+  r.ff = { ...f, type, c };
+  if (r.ffVary?.length) r.ffVary = ffAll(r);
+}
+/** Put row r's freeform in the parent's x–y ('') or the tangent plane ('tangent'). Out of the tangent plane its terms
+ *  are refitted in the parent's frame (Optics.ffParent, over the aperture's or the light's reach; the turn folded in; piston and tilt
+ *  kept: they are part of what it adds there); into it only
+ *  without terms (there is no exact rewrite, and the UI offers none). */
+function ffReframe(r, frame) {
+  const f = r.ff;
+  if ((f.frame ?? '') === frame) return;
+  if (frame === 'tangent') return void (r.ff = { ...f, frame, type: 'xy' });
+  const s = Optics.ffReach(S, sys.rows[0].ap, sys.fields)[ak.ri - 1];
+  const { frame: _, rot: __, ...rest } = f;
+  if (!s?.F?.tan || !Object.values(f.c ?? {}).some(v => v)) return void (r.ff = rest);
+  const G = Optics.ffParent(s);
+  const norm = +G.Rn.toPrecision(3);
+  const P = G.P.map((row, i) => row.map((a, j) => a * (norm / G.Rn) ** (i + j)));
+  const big = Math.max(...P.flat().map(Math.abs));
+  const c = {};
+  P.forEach((row, i) => row.forEach((a, j) => Math.abs(a) > 1e-14 * big && (c[`${i},${j}`] = a)));
+  r.ff = { ...rest, type: 'xy', norm, at: [G.x0, G.y0], c };
+  if (r.ffVary?.length) r.ffVary = ffAll(r);
+}
 /** Set row r's terms to T ({ p: a }), or drop them when they are all zero and as few as an even asphere shows. */
 function setAsph(r, T) {
   const P = Object.keys(T).map(Number);
@@ -131,6 +251,24 @@ function setAsph(r, T) {
   else r.asph = Object.fromEntries(P.sort((a, b) => a - b).map(p => [p, T[p]]));
 }
 $('asph').oninput = e => {
+  const fk = e.target.dataset.fk;
+  if (fk !== undefined || e.target.classList.contains('aFn')) {
+    const v = e.target.value.trim() ? +e.target.value : 0;
+    const bad = !isFinite(v) || (fk === undefined && !(v > 0));
+    e.target.classList.toggle('bad', bad);
+    if (bad) return;
+    const r = sys.rows[ak.ri];
+    const c = { ...r.ff.c };
+    if (fk === undefined) r.ff = { ...r.ff, norm: v };
+    else {
+      if (v) c[fk] = v;
+      else delete c[fk];
+      r.ff = { ...r.ff, c };
+    }
+    update();
+    ak.anchor.textContent = asphCell(r);
+    return;
+  }
   if (e.target.classList.contains('aRx')) {
     const v = e.target.value.trim() ? +e.target.value : 0;
     e.target.classList.toggle('bad', !isFinite(v));
@@ -175,6 +313,44 @@ $('asph').onchange = e => {
     ak.anchor.textContent = asphCell(r);
     return renderAsph();
   }
+  if (e.target.dataset.fv !== undefined) {
+    const k = e.target.dataset.fv;
+    commit();
+    const V = new Set(r.ffVary ?? []);
+    if (e.target.checked) V.add(k);
+    else V.delete(k);
+    if (V.size) r.ffVary = [...V];
+    else delete r.ffVary;
+    ak.anchor.textContent = asphCell(r);
+    return renderAsph();
+  }
+  if (a === 'ff') {
+    commit();
+    if (e.target.checked) {
+      const A = sagAperture(ak.ri - 1); // (the clear aperture, else the beam's footprint there)
+      r.ff = { type: 'xy', norm: A ? +A.ap.toPrecision(3) : 10, c: {} };
+    } else (delete r.ff, delete r.ffVary);
+    update();
+    ak.anchor.textContent = asphCell(r);
+    return renderAsph();
+  }
+  if (a === 'ffframe') {
+    commit();
+    ffReframe(r, e.target.value);
+    update();
+    return renderAsph();
+  }
+  if (a === 'fftype') {
+    commit();
+    ffRetype(r, e.target.value);
+    update();
+    return renderAsph();
+  }
+  if (a === 'ford' || a === 'fsym') {
+    if (a === 'ford') aFF.order = +e.target.value;
+    else aFF.sym = e.target.value;
+    return renderAsph();
+  }
   if (a === 'lam') {
     const l = +e.target.dataset.l;
     if (e.target.checked) aOff.delete(l);
@@ -184,6 +360,17 @@ $('asph').onchange = e => {
   }
   if (a === 'hold') {
     aHold = e.target.checked;
+    return renderAsph();
+  }
+  if (a === 'unitsR' || a === 'retilt' || a === 'cfgs') {
+    if (a === 'unitsR') aUnitsR = e.target.checked;
+    else if (a === 'retilt') aRetilt = e.target.checked;
+    else aCfgs = e.target.checked;
+    return renderAsph();
+  }
+  if (a === 'across') {
+    const v = parseFloat(e.target.value);
+    aAcross = v > 0 ? v : 0;
     return renderAsph();
   }
   if (a === 'by' || a === 'along') {
@@ -223,18 +410,67 @@ $('asph').onclick = e => {
     ak.anchor.textContent = asphCell(r);
     return renderAsph();
   }
+  if (a === 'fall') {
+    commit();
+    const K = ffAll(r);
+    if (K.every(k => r.ffVary?.includes(k))) {
+      const V = (r.ffVary ?? []).filter(k => !K.includes(k));
+      if (V.length) r.ffVary = V;
+      else delete r.ffVary;
+    } else r.ffVary = [...new Set([...(r.ffVary ?? []), ...K])];
+    ak.anchor.textContent = asphCell(r);
+    return renderAsph();
+  }
+  if (a === 'fclr') {
+    commit();
+    r.ff = { ...r.ff, c: {} };
+    update();
+    ak.anchor.textContent = asphCell(r);
+    return renderAsph();
+  }
   if (a === 'opt') renderAsph(optimizeAsph());
 };
 /** Whether row r's R belongs to a solve or a focus lock (then Optimize leaves it). */
 const rOwned = r => !!(r.solve?.R || r.lock?.vary?.includes('R'));
-/** Optimize: the terms and toroids' Rx and R of every surface marked Vary (with Stigmatic on, not a mirror imaging
- *  perfectly). Returns a note. */
+/** Optimize: the terms, freeform terms and toroids' Rx and R of every surface marked Vary (with Stigmatic on, not a
+ *  mirror imaging perfectly). Returns a note. */
+/** The other configurations that meet the varied optics and end on the same last surface: Optimize can measure them
+ *  through this configuration's hardware (row ids shared). */
+function aOthers() {
+  const C = sys.configs;
+  if (!C || C.list.length < 2) return [];
+  const ids = sys.rows.slice(1).filter(r => r.asphVary || r.RxVary || r.RVary || r.ffVary?.length).map(r => r.id);
+  const end = sys.rows.at(-1).id;
+  if (!ids.length || end === undefined) return [];
+  return C.list.flatMap((c, k) => {
+    if (k === C.active) return [];
+    const rs = Optics.configRows(sys, k);
+    return rs.at(-1)?.id === end && ids.every(id => rs.some(q => q.id === id)) ? [k] : [];
+  });
+}
+/** With fixed hardware, configuration k's rows that aren't the active one's hardware (each placed by another
+ *  configuration, or following its own beam: a detector refocused for each): the optimizer leaves them on k's own beam. */
+function aOwn(k) {
+  const C = sys.configs;
+  if (!C.fixed) return [];
+  const by = j => Optics.placedBy(sys, j);
+  const [mine, theirs] = [by(C.active), by(k)];
+  const lost = new Set([...Optics.unplaced(sys, k), ...Optics.unplaced(sys, C.active)]);
+  return Optics.configRows(sys, k)
+    .slice(1)
+    .filter(r => lost.has(r.id) || (theirs.get(r.id) ?? k) !== (mine.get(r.id) ?? C.active))
+    .map(r => r.id);
+}
 function optimizeAsph() {
   const vary = sys.rows.flatMap((r, ri) => {
     const rx = isTor(r) && !!r.RxVary;
     const ry = isTor(r) && !!r.RVary && !rOwned(r);
-    return ri && (r.asphVary || rx || ry) && !asphNo(ri) && !($('stig').checked && Optics.stigmatic(S, ri - 1))
-      ? [{ ri, p: r.asphVary ? asphP(r).filter(p => p >= 3) : [], rx, ry }] // (not A1, a cone's tip, nor A2, which the curvature does)
+    const ff = r.ff && r.ffVary?.length ? r.ffVary : null;
+    return ri &&
+      (r.asphVary || rx || ry || ff) &&
+      !asphNo(ri) &&
+      !($('stig').checked && Optics.stigmatic(S, ri - 1))
+      ? [{ ri, p: r.asphVary ? asphP(r).filter(p => p >= 3) : [], rx, ry, ...(ff && { ff }) }] // (not A1, a cone's tip, nor A2, which the curvature does)
       : [];
   });
   if (!vary.length) return 'Mark a surface Vary first.';
@@ -249,6 +485,19 @@ function optimizeAsph() {
       hold: aHold,
       by: aBy,
       along: aAlong,
+      ...(aAlong === 'e'
+        ? {
+            units: aUnitsR ? 'R' : 'mm',
+            across: aAcross ? { w: 1, t: aAcross * 1e-3 } : 0,
+            retilt: aRetilt,
+            ...(aCfgs && aOthers().length
+              ? {
+                  configs: aOthers().map(k => ({ rows: Optics.solvedConfig(sys, k), own: aOwn(k) })),
+                  fixedHardware: true,
+                }
+              : {}),
+          }
+        : {}),
     });
   } catch (err) {
     return `Can't optimize: ${err.message}.`;
@@ -258,8 +507,12 @@ function optimizeAsph() {
     if (q.asph) sys.rows[ri].asph = q.asph;
     else delete sys.rows[ri].asph;
     if (isTor(q)) Object.assign(sys.rows[ri], { Rx: q.Rx, R: q.R });
+    if (q.ff)
+      sys.rows[ri].ff = { ...q.ff, c: Object.fromEntries(Object.entries(q.ff.c).filter(([, v]) => v)) }; // (held piston and tilt at 0: not shown)
   });
   sys.rows.at(-2).t = o.rows.at(-2).t;
+  if (aAlong === 'e' && aRetilt) Object.assign(sys.rows.at(-1), { tilt: o.rows.at(-1).tilt, tiltY: o.rows.at(-1).tiltY });
+  good = null; // (Stigmatic: the optimizer's result as it is, where it measured it; not an edit to carry the focal plane on)
   update();
   const ri = ak.ri;
   renderTable(); // (the new distance, and every row's Asph cell)
@@ -267,7 +520,24 @@ function optimizeAsph() {
   const L = aLams();
   const nb = sys.fields.length * L.length;
   const lams = L.length < (sys.lambdas ?? [0]).length ? ` (${L.map(nf).join(', ')} µm)` : '';
-  return `${aSize(o.by, o.along)} ${nf(o.before * 1e3)} → ${nf(o.after * 1e3)} µm${o.by === 'fwhm' && nb > 1 ? ' (RMS of each one’s)' : ''}, over ${sys.fields.length} field${sys.fields.length > 1 ? 's' : ''} × ${L.length} λ${lams} (varying ${vary.map(v => label(v.ri - 1)).join(', ')}).`;
+  const kept = aFixed(o.fixed);
+  if (o.units === 'R')
+    return `${aSize(o.by, o.along)} per resolution element: R ≈ ${nf(1 / o.before)} → ${nf(1 / o.after)} (the RMS of 1/R over ${o.nb} spots${o.configs.length ? `, ${o.configs.length + 1} configurations` : ''}), varying ${vary.map(v => label(v.ri - 1)).join(', ')}.${kept}`;
+  return `${aSize(o.by, o.along)} ${nf(o.before * 1e3)} → ${nf(o.after * 1e3)} µm${o.by === 'fwhm' && nb > 1 ? ' (RMS of each one’s)' : ''}, over ${sys.fields.length} field${sys.fields.length > 1 ? 's' : ''} × ${L.length} λ${lams} (varying ${vary.map(v => label(v.ri - 1)).join(', ')}).${kept}`;
+}
+/** The terms the optimizer left as they were, each duplicating another varied on its surface (optimizeAsph's `fixed`). */
+function aFixed(fixed = []) {
+  const ls = fixed.map(({ ri, asph, ff }) => {
+    const zern = sys.rows[ri].ff?.type === 'zern';
+    const parts = [
+      ...(asph?.length ? [`its asphere terms (${asph.map(p => 'A' + p).join(', ')}: the freeform spans them)`] : []),
+      ...(ff?.length
+        ? [`its freeform’s ${ff.map(k => (zern ? 'Z' + k : k)).join(' and ')} (${ff.length > 1 ? 'R and Rx make them' : isTor(sys.rows[ri]) && sys.rows[ri].RxVary && !sys.rows[ri].RVary ? 'Rx makes it' : 'R makes it'})`]
+        : []),
+    ];
+    return `${label(ri - 1)}: ${parts.join('; ')}`;
+  });
+  return ls.length ? ` Not varied, as they duplicate others: ${ls.join('. ')}.` : '';
 }
 onDoc('pointerdown', e => {
   if (!e.target.closest('#asph, #tbl .asp')) hideAsph();

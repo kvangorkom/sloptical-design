@@ -69,7 +69,7 @@ function renderConfigs() {
         const on = i === C.active;
         const seen = on || C.show?.includes(c.id);
         return (
-          `<span class="cfg${on ? ' on' : ''}" data-ci="${i}">` +
+          `<span class="cfg${on ? ' on' : ''}" data-ci="${i}" draggable="true">` +
           `<button class="cfgEye" data-cfg="show" aria-pressed="${seen}" style="--hue:${cfgHue(i)}" ${on ? 'disabled ' : ''}aria-label="Draw ${esc(c.name)} too" title="${on ? 'The active configuration' : seen ? 'Drawn (faded): click to hide' : 'Draw this configuration too (faded)'}">${EYE}</button>` +
           `<button class="cfgName" data-cfg="pick" aria-pressed="${on}" title="${on ? 'Shown and edited (double-click to rename)' : 'Show and edit this configuration (C steps through them)'}">` +
           `<i style="color:${cfgHue(i)}">${cfgLetter(i)}</i>${esc(c.name)}</button>` +
@@ -78,8 +78,64 @@ function renderConfigs() {
       })
       .join('') +
     '<button data-cfg="add" title="Add a configuration: a copy of the active one" aria-label="Add a configuration">+</button>' +
-    `<button data-cfg="all" aria-pressed="${all}" title="Draw every configuration (the others faded), or only the active one">All</button>`;
+    `<button data-cfg="all" aria-pressed="${all}" title="Draw every configuration (the others faded), or only the active one">All</button>` +
+    `<button data-cfg="fixed" aria-pressed="${!!C.fixed}" title="${
+      C.fixed
+        ? 'Fixed hardware: an optic configurations share stays where the first of them (left to right; drag the chips to reorder) puts it, and the others meet it there. Click to place every configuration along its own light again'
+        : 'Optics are placed along each configuration’s own light. Click for fixed hardware: an optic configurations share stays where the first of them (left to right) puts it'
+    }">Fixed hardware</button>`;
 }
+
+// Fixed hardware: the chips' order is who places shared optics; drag a chip (or Alt+←/→ on its name) to reorder them.
+function moveConfigTo(from, to) {
+  const C = sys.configs;
+  if (!C || from === to || to < 0 || to >= C.list.length) return;
+  commit();
+  const ids = sys.rows.map(r => r.id);
+  Optics.moveConfig(sys, from, to);
+  renderConfigs();
+  rowsChanged(ids);
+  if (C.fixed) toast(`${C.list.map(c => c.name).join(', ')}: each optic shared is placed by the first of these having it`);
+}
+$('cfgBar').ondragstart = e => {
+  const ch = e.target.closest?.('.cfg');
+  if (!ch) return;
+  e.dataTransfer.setData('text/x-cfg', ch.dataset.ci);
+  e.dataTransfer.effectAllowed = 'move';
+};
+$('cfgBar').ondragover = e => {
+  const ch = e.target.closest?.('.cfg');
+  if (!ch || !e.dataTransfer.types.includes('text/x-cfg')) return;
+  e.preventDefault();
+  $('cfgBar')
+    .querySelectorAll('.cfg')
+    .forEach(c => c.classList.toggle('drop', c === ch));
+};
+$('cfgBar').ondragleave = e => {
+  if (!e.relatedTarget || !$('cfgBar').contains(e.relatedTarget))
+    $('cfgBar')
+      .querySelectorAll('.cfg.drop')
+      .forEach(c => c.classList.remove('drop'));
+};
+$('cfgBar').ondrop = e => {
+  const ch = e.target.closest?.('.cfg');
+  const from = e.dataTransfer.getData('text/x-cfg');
+  $('cfgBar')
+    .querySelectorAll('.cfg.drop')
+    .forEach(c => c.classList.remove('drop'));
+  if (!ch || from === '') return;
+  e.preventDefault();
+  moveConfigTo(+from, +ch.dataset.ci);
+};
+$('cfgBar').addEventListener('keydown', e => {
+  const b = e.target.closest?.('.cfgName');
+  if (!b || !e.altKey || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  e.preventDefault();
+  const ci = +b.closest('[data-ci]').dataset.ci;
+  const to = ci + (e.key === 'ArrowLeft' ? -1 : 1);
+  moveConfigTo(ci, to);
+  $('cfgBar').querySelector(`[data-ci="${to}"] .cfgName`)?.focus();
+});
 
 /** Keep row references that live outside the rows (watched values, popups) on the same surfaces when the rows change
  *  to another configuration's. oldIds: the row ids before. */
@@ -161,6 +217,16 @@ $('cfgBar').onclick = e => {
     C.show = all ? [] : C.list.map(c => c.id);
     renderConfigs();
     update();
+  } else if (act === 'fixed') {
+    const ids = sys.rows.map(r => r.id);
+    Optics.setFixed(sys, !C.fixed);
+    renderConfigs();
+    rowsChanged(ids);
+    toast(
+      C.fixed
+        ? `Fixed hardware: shared optics stay where ${C.list[0].name} (the first chip) puts them`
+        : 'Each configuration placed along its own light',
+    );
   }
 };
 $('cfgBar').ondblclick = e => {
@@ -206,7 +272,9 @@ onDoc('keydown', e => {
   toast(`${cfgLetter(sys.configs.active)} · ${sys.configs.list[sys.configs.active].name}`);
 });
 
-/** The Configs column: a letter per configuration, pressed where the surface is in it. */
+/** The Configs column: a letter per configuration, pressed where the surface is in it; with fixed hardware, then how a
+ *  surface the configurations share is placed here: Fixed (⚓: where the first configuration having it puts it) or
+ *  Follows beam (↝: along each configuration's own light), clicked to switch. */
 function configCell(r, i) {
   const C = sys.configs;
   if (!i) return '<td class="cfgs" title="The entrance pupil is in every configuration">all</td>';
@@ -219,8 +287,68 @@ function configCell(r, i) {
           `<button data-cfgm="${k}" aria-pressed="${ids.includes(k)}" style="--hue:${cfgHue(k)}" title="${escHTML(c.name)}: ${ids.includes(k) ? 'has this surface (click to take it out)' : 'doesn’t have it (click to add it)'}">${cfgLetter(k)}</button>`,
       )
       .join('') +
+    placeButton(r, ids) +
     '</td>'
   );
+}
+/** Fixed hardware: how row r (in configurations ids) is placed in the active configuration, as a button (none when it
+ *  isn't shared, or without fixed hardware). */
+function placeButton(r, ids) {
+  const C = sys.configs;
+  if (!C.fixed || ids.length < 2) return '';
+  const follow = !!C.rows.find(p => p.id === r.id)?.follow;
+  const by = Optics.placedBy(sys, C.active).get(r.id);
+  const first = ids[0];
+  const name = k => escHTML(C.list[k].name);
+  const lost = Optics.unplaced(sys, C.active).includes(r.id);
+  const [glyph, cls, tip, off] = follow
+    ? ['↝', 'follow', 'Follows beam: placed along each configuration’s own light (click: fixed hardware)']
+    : lost
+      ? ['⚓', 'lost', `Fixed, but ${name(C.active)}’s light misses it where ${name(by ?? first)} puts it: here it follows its own beam (click: always follow the beam)`]
+      : by !== undefined
+        ? ['⚓', 'fixed', `Fixed hardware: where ${name(by)} puts it. Editing its place here moves it for every configuration (click: follow each beam instead)`]
+        : first === C.active
+          ? ['⚓', 'fixed', `Fixed hardware, placed by ${name(C.active)} (the first configuration having it): the others meet it here (click: follow each beam instead)`]
+          : ['↝', 'own', `Follows its beam here: ${name(C.active)} gives it a place of its own (a tilt, off-axis value or distance in that differs from ${name(first)}’s)`, true];
+  return `<button class="place ${cls}" data-place${off ? ' disabled' : ''} title="${tip}" aria-label="${tip}">${glyph}</button>`;
+}
+function togglePlace(el) {
+  const ri = +el.closest('tr').dataset.i;
+  const id = sys.rows[ri].id;
+  const row = sys.configs.rows.find(p => p.id === id);
+  commit();
+  const ids = sys.rows.map(r => r.id);
+  Optics.setFollow(sys, id, !row.follow);
+  rowsChanged(ids);
+  toast(`${label(ri - 1)}: ${row.follow ? 'follows each configuration’s beam' : 'fixed hardware'}`);
+}
+
+/** Fixed hardware: cells of the active configuration that say where it meets hardware another configuration places (a
+ *  placed row's pose, and the distance in to it): marked, with who places it in the tooltip. */
+function markPlacedCells(root = $('tbl')) {
+  const C = sys.configs;
+  const M = C?.fixed ? Optics.placedBy(sys, C.active) : new Map();
+  const POSE = ['tilt', 'tiltY', 'clock', 'd'];
+  root.querySelectorAll('.num').forEach(el => {
+    const ri = +el.closest('tr').dataset.i;
+    const k = el.dataset.k;
+    const by = POSE.includes(k) ? M.get(sys.rows[ri]?.id) : k === 't' ? M.get(sys.rows[ri + 1]?.id) : undefined;
+    const td = el.closest('td');
+    td.classList.toggle('placed', by !== undefined);
+    if (by !== undefined)
+      el.title = `Where ${C.list[by].name} puts this optic (fixed hardware): editing it moves the optic for every configuration.${el.title ? ' ' + el.title : ''}`;
+  });
+  if (C)
+    root.querySelectorAll('td.cfgs').forEach(td => {
+      // (whether a row follows its beam here changes with its values: a tilt given another value, say)
+      const ri = +td.closest('tr').dataset.i;
+      const r = sys.rows[ri];
+      const html = ri && r?.id ? placeButton(r, Optics.configsOf(sys, r.id)) : ''; // (the pupil: in every one, never placed)
+      const b = td.querySelector('.place');
+      if ((b?.outerHTML ?? '') === html) return;
+      b?.remove();
+      if (html) td.insertAdjacentHTML('beforeend', html);
+    });
 }
 function toggleMember(el) {
   const ri = +el.closest('tr').dataset.i;

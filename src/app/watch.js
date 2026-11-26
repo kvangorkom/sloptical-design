@@ -206,13 +206,21 @@ const WQ = {
     pic: (w, g, P) => {
       const s = S[w.ri - 1];
       const pts = footprint(w.ri - 1, w.fi).map(q => q.loc);
-      const R = 1.1 * Math.max(s.ap || 0, (s.ap && s.apX) || 0, ...pts.map(p => Math.hypot(...p))) || 1;
+      const [ax, ay] = (s.ap && s.apAt) || [0, 0]; // (an aperture off the segment centre)
+      const R =
+        1.1 *
+          Math.max(
+            (s.ap || 0) + Math.hypot(ax, ay),
+            (s.ap && s.apX) || 0,
+            ...pts.map(p => Math.hypot(...p)),
+          ) || 1;
       const sc = (P / 2 - 3) / R;
       if (s.ap) {
         g.strokeStyle = tok('--mute');
         g.beginPath();
-        if (s.apX > 0) g.rect(P / 2 - s.apX * sc, P / 2 - s.ap * sc, 2 * s.apX * sc, 2 * s.ap * sc);
-        else g.arc(P / 2, P / 2, s.ap * sc, 0, 7);
+        const [cx, cy] = [P / 2 + ax * sc, P / 2 - ay * sc];
+        if (s.apX > 0) g.rect(cx - s.apX * sc, cy - s.ap * sc, 2 * s.apX * sc, 2 * s.ap * sc);
+        else g.arc(cx, cy, s.ap * sc, 0, 7);
         g.stroke();
       }
       g.fillStyle = fc(w.fi);

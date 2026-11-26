@@ -760,6 +760,40 @@ td.cfgs button[aria-pressed='true'] {
   color: var(--hue, var(--accent));
   border-color: var(--hue, var(--accent));
 }
+/* fixed hardware: how a shared surface is placed here (⚓ fixed, ↝ follows its beam) */
+td.cfgs button.place {
+  opacity: 1;
+  min-width: 18px;
+  margin-left: 2px;
+  border-color: transparent;
+  font-weight: 400;
+}
+td.cfgs button.place.fixed {
+  color: var(--accent);
+}
+td.cfgs button.place.lost {
+  color: var(--bad);
+}
+td.cfgs button.place.own,
+td.cfgs button.place:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+/* a value where this configuration meets hardware another one places (fixed hardware) */
+td.placed {
+  background: linear-gradient(225deg, var(--mute) 6px, transparent 6px);
+}
+td.placed input {
+  font-style: italic;
+}
+.cfg.drop {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+#cfgBar button[data-cfg='fixed'][aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
 /* a value that differs by configuration: a bar down the cell's left edge */
 td.cfgv {
   box-shadow: inset 3px 0 0 var(--cfgv, #d9480f);
@@ -1329,6 +1363,21 @@ td.foc button.off {
   width: 9em;
   margin-left: 6px;
   font: 12px var(--mono);
+}
+#asph .aF {
+  grid-template-columns: repeat(3, auto);
+  max-height: 260px;
+  overflow-y: auto;
+}
+#asph .aF input.fV {
+  width: 7.5em;
+}
+#asph .aF input[type='checkbox'] {
+  width: auto;
+  margin: 0 4px 0 0;
+}
+#asph .aR small {
+  color: var(--mute);
 }
 #asph .aR {
   display: flex;

@@ -159,30 +159,46 @@ describe('OpticStudio example files: their automatic semi-diameters, traced here
   );
 
   test(
-    'TIM forward model in 3D (telescope, Offner relay with Lyot stop, grating spectrometer; configuration 2 of 3), to its first freeform: to 2e-4',
+    'TIM forward model in 3D (telescope, Offner relay with Lyot stop, grating spectrometer with Zernike and XY freeform mirrors; configuration 2 of 3): to 2e-4, 4e-4 past its freeforms',
     { skip: !file('examples', 'tim_forward_model.zmx') },
     () => {
       const L = load(file('examples', 'tim_forward_model.zmx'), { plane: '3d' });
-      for (const t of ['SZERNSAG', 'XPOLYNOM'])
-        assert.ok(
-          L.im.warnings.some(w => w.includes(t)),
-          `${t} named`,
-        );
+      assert.ok(!L.im.warnings.some(w => /SZERNSAG|XPOLYNOM/.test(w)), 'its freeforms read');
+      assert.deepEqual(
+        L.im.rows.filter(r => r.ff).map(r => [r._zi, r.ff.type]),
+        [
+          [54, 'zern'],
+          [60, 'zern'],
+          [76, 'xy'],
+        ],
+      );
       const free = Math.min(
         ...Object.keys(L.surf)
           .filter(k => /SZERNSAG|XPOLYNOM/.test(L.surf[k].type))
           .map(Number),
       );
+      const all = Object.keys(L.surf).map(Number);
       const zs = autos(
         L,
         2e-4,
-        Object.keys(L.surf)
-          .map(Number)
-          .filter(zi => zi < free),
+        all.filter(zi => zi < free),
       );
       assert.ok(
         [3, 6, 19, 20, 21].every(zi => zs.includes(zi)),
         'the mirrors: primary, secondary, Offner M1, M2 (asphere), M3',
+      );
+      // past them, apertures off: several rectangular apertures there are off their surfaces' vertices (OBDC), which rows
+      // can't say (the import centres them on the beam, with a note), and centred so they clip it. Their semi-diameters:
+      // the fold 5e-5, the collimator 6e-5, the grating 3e-4, the camera (XPOLYNOM) 1e-5 and the detector after it 1e-5.
+      for (const r of L.im.rows.slice(1)) ((r.ap = 0), delete r.apX);
+      L.S = O.build(L.im.rows);
+      assert.deepEqual(
+        autos(
+          L,
+          4e-4,
+          all.filter(zi => zi >= free),
+        ),
+        [54, 60, 68, 76, 78],
       );
     },
   );
@@ -453,10 +469,14 @@ describe('Zemax import: what the example files needed', () => {
     ];
     const ap = im => im.rows.find(r => r.name === 'Window');
     const off = O.fromZemax(zmx(head, surfs(false)));
-    assert.equal(ap(off).apX, undefined, 'about the vertex, 3 mm off the beam: left out');
-    assert.ok(off.warnings.some(w => /Window: .*not centred/.test(w)));
+    assert.deepEqual([ap(off).apX, ap(off).ap], [4, 4]);
+    assert.deepEqual(ap(off).apAt, [0, -3], 'about the vertex, 3 mm below where the beam lands: apAt');
+    const S = O.build(off.rows);
+    const thru = py => O.trace(S, 0, py, 0).length === S.length;
+    assert.deepEqual([thru(0), thru(0.9), thru(1.1), thru(-5)], [true, true, false, true], 'it cuts 1 mm up the beam');
+    assert.deepEqual(off.warnings, []);
     const on = O.fromZemax(zmx(head, surfs(true)));
-    assert.deepEqual([ap(on).apX, ap(on).ap], [4, 4], 'decentered onto the beam: kept');
+    assert.deepEqual([ap(on).apX, ap(on).ap, ap(on).apAt], [4, 4, undefined], 'decentered onto the beam: centred there');
     assert.deepEqual(on.warnings, []);
     const more = O.fromZemax(zmx([...head, 'RAIM 0 2 1 1 0 1 0 0 0', 'ENVD 0 0 0'], surfs(true)));
     assert.ok(more.warnings.some(w => /^real ray aiming not done/.test(w)));

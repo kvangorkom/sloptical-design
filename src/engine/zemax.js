@@ -11,6 +11,7 @@
     cross,
     dot,
     euler,
+    toW,
     turn,
     unit,
     angleAt,
@@ -27,6 +28,16 @@
     asphRow,
     nAt,
     sellN,
+    ffBuild,
+    ffEval,
+    ffPoly,
+    ffTan,
+    ffParent,
+    ffRot,
+    ffU,
+    nollNM,
+    pAffine,
+    pAdd,
   } = Optics;
   /** A model glass's n_d, from its index n at the primary wavelength lam (µm) by this tool's dispersion law (OpticStudio
    *  takes a model glass's n at the d line; a row's n is its index at the primary). */
@@ -38,19 +49,41 @@
    *  name (r.glass, or the N- glass with its very terms: BK7 as N-BK7; the file names only the SCHOTT catalogue, where
    *  older glasses may be missing) while n is still its index there; else a model glass, its n_d by the row's Sellmeier
    *  terms (r.sell) or the inverse of this tool's law (nD), its V_d the row's Abbe number or the terms'. */
-  function glasLine(n, r, lam) {
+  function glasLine(n, r, lam, G) {
     const E = v => (+v).toExponential(15);
     if (n === 1) return [];
     const c = r?.glass && SELL[r.glass];
     const name = c && Object.keys(SELL).find(k => /^N-/.test(k) && SELL[k] === c);
     if (name && !r.cax && Math.abs(n - sellN(c, lam)) < 1e-9)
       return [`GLAS ${name} 0 0 ${E(sellN(c, 0.5875618))} ${E(vdOf(c))} 0 0 0 0 0 0`];
+    const k = !r?.cax && catName(r?.sell, G?.glasses, r?.glass);
+    if (k && Math.abs(n - sellN(r.sell, lam)) < 1e-9) return [catLine(k, G)];
     const v = r?.abbe || (r?.sell && vdOf(r.sell));
     if (!v) return [`GLAS ___BLANK 1 0 ${E(n)} 1.0E+6 0 0 0 0 0 0`];
     const nd = r.sell ? n - sellN(r.sell, lam) + sellN(r.sell, 0.5875618) : nD(n, v, lam);
     return [`GLAS ___BLANK 1 0 ${E(nd)} ${E(v)} 0 0 0 0 0 0`];
   }
 
+  /** Whether two sets of Sellmeier terms are the same (to round-off). */
+  const sameTerms = (a, b) =>
+    !!a && !!b && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 1e-12 * (1 + Math.abs(v)));
+  /** The name of the catalogue glass (glasses: parseAGF's, by name) whose terms are sell: the row's own glass name when it
+   *  fits, else the first that does; undefined when none. */
+  const catName = (sell, glasses, own) =>
+    !sell || !glasses
+      ? undefined
+      : own && sameTerms(glasses[own]?.sell, sell)
+        ? own
+        : Object.keys(glasses).find(k => sameTerms(glasses[k].sell, sell));
+  /** A catalogue glass's GLAS line (its n_d, V_d beside the name, as OpticStudio writes them), noting its catalogue in
+   *  G.used (its `cat`, else '' for one not known). */
+  function catLine(k, G) {
+    const g = G.glasses[k];
+    const E = v => (+v).toExponential(15);
+    G.used.add(g.cat ?? '');
+    const nd = g.nd > 1 ? g.nd : sellN(g.sell, 0.5875618);
+    return `GLAS ${k} 0 0 ${E(nd)} ${E(g.vd > 0 ? g.vd : vdOf(g.sell))} 0 0 0 0 0 0`;
+  }
   /** A grating's lines for a .zmx (a Diffraction Grating surface: lines/µm, then the order, which changes sign with the
    *  surface's y, g = −1 in a flipped frame). Its grooves lie along the surface's x: a `groove` turn is written as its frame
    *  turned about its axis (grooveXY), which changes nothing else on a surface of revolution. */
@@ -75,6 +108,125 @@
     );
   };
   const grooves = (s, g) => (s.gk ? [`PARM 1 ${s.lines * 1e-3}`, `PARM 2 ${g * (s.order ?? 1)}`] : []);
+  /** A freeform surface (s.F) for a .zmx, in the frame's sign g (its y and z times g: G(X, Y) = g F(X, gY)): { type, lines
+   *  (after CURV and CONI), dz (how far its vertex moves along s.ez) }, or null. A Zernike set (ff.type 'zern') is written
+   *  as it is, as a Zernike Standard Sag (SZERNSAG; PARM 9, 10 its centre, a turn folded into each cos/sin pair, its even
+   *  terms PARM 1–8); an XY set as an Extended Polynomial (XPOLYNOM), which has neither centre nor piston: re-expanded about
+   *  the vertex, over a radius reaching from it past the old one's edge, its even terms folded in, and its piston moved into
+   *  the vertex. (Odd terms, a toroid: not written; see ffNote.) */
+  function ffOut(s, g) {
+    if (!s.F || s.gk) return null;
+    const E = v => (+v).toExponential(15);
+    const X = (k, v) => `XDAT ${k} ${E(v)} 0 0 1.000000000000E+000 0.000000000000E+000 0 ""`;
+    const ff = s.ff;
+    const A = s.A ?? [];
+    if (s.F.tan) {
+      // in the tangent frame: an Off-Axis Conic Freeform (OFFAXISCF) where it is one (a conic's, centred on its y axis,
+      // to order 20), written in that frame (its piston moved into its origin, along the normal): XDAT 1 Y0, 2 the
+      // number of terms, 3 the radius, 4 on the terms; else refitted in the parent's frame (see ffParent, ffNote)
+      const F = s.F;
+      if (oacf(s)) {
+        const G = F.P.map(r => r.map((v, j) => g * (g < 0 && j % 2 ? -v : v)));
+        const p0 = F.P[0][0];
+        G[0][0] = 0;
+        let D = 0;
+        G.forEach((r, i) => r.forEach((v, j) => v && (D = Math.max(D, i + j))));
+        const terms = [];
+        for (let n = 1; n <= D; n++) for (let j = 0; j <= n; j++) terms.push(G[n - j]?.[j] ?? 0);
+        const { T, n, ex, ey } = F.tan;
+        return {
+          type: 'OFFAXISCF',
+          dz: 0,
+          frame: { V: add(s.V, toW(s, add(T, n, p0))), X: toW(s, ex), Y: toW(s, ey), Z: toW(s, n) },
+          lines: [X(1, g * F.y0), X(2, terms.length), X(3, F.Rn), ...terms.map((v, t) => X(t + 4, v))],
+        };
+      }
+      return ffOut({ ...s, ff: { ...ff, type: 'xy' }, F: ffParent(s) }, g);
+    }
+    if (ff.type === 'zern') {
+      const C = {};
+      const φ = ((ff.rot || 0) * Math.PI) / 180;
+      for (const [k, v] of Object.entries(ff.c)) {
+        const j = +k;
+        const [n, m, kind] = nollNM(j);
+        if (!+v) continue;
+        if (!m) {
+          C[j] = (C[j] ?? 0) + g * v;
+          continue;
+        }
+        // θ in the row's frame is the polynomial's + φ: cos m(θ − φ), sin m(θ − φ) in its cos and sin terms; y → gy then
+        // turns the sin terms by g
+        const pj = [j - 1, j + 1].find(q => q >= 1 && nollNM(q)[0] === n && nollNM(q)[1] === m);
+        const [jc, js] = kind > 0 ? [j, pj] : [pj, j];
+        const [co, si] = [Math.cos(m * φ), Math.sin(m * φ)];
+        const [ac, as] = kind > 0 ? [v * co, v * si] : [-v * si, v * co];
+        C[jc] = (C[jc] ?? 0) + g * ac;
+        C[js] = (C[js] ?? 0) + g * g * as;
+      }
+      const N = Math.max(1, ...Object.keys(C).map(Number));
+      return {
+        type: 'SZERNSAG',
+        dz: 0,
+        lines: [
+          'PARM 0 1',
+          ...A.flatMap((a, p) => (p && p % 2 === 0 && p <= 16 ? [`PARM ${p / 2} ${E(g * a)}`] : [])),
+          `PARM 9 ${E(s.F.x0)}`,
+          `PARM 10 ${E(g * s.F.y0)}`,
+          X(1, N),
+          X(2, s.F.Rn),
+          ...Array.from({ length: N }, (_, i) => X(i + 3, C[i + 1] ?? 0)),
+        ],
+      };
+    }
+    const Rn = s.F.Rn + Math.hypot(s.F.x0, s.F.y0);
+    let G = pAffine(s.F.P, [Rn / s.F.Rn, 0, -s.F.x0 / s.F.Rn], [0, (g * Rn) / s.F.Rn, -s.F.y0 / s.F.Rn]);
+    // even terms: A_p r^p = A_p Rn^p (X² + Y²)^(p/2)
+    for (let p = 2; p < A.length; p += 2)
+      if (A[p]) {
+        let q = [[1]];
+        for (let i = 0; i < p / 2; i++) q = Optics.pMul(q, [[0, 0, 1], [0], [1]]);
+        G = pAdd(G, q, A[p] * Rn ** p); // (in the row's z, as G is so far)
+      }
+    G = G.map(r => r.map(v => g * v)); // (the frame's z)
+    const dz = g * G[0][0];
+    G[0][0] = 0;
+    let D = 0;
+    G.forEach((r, i) => r.forEach((v, j) => v && (D = Math.max(D, i + j))));
+    D = Math.max(1, D);
+    const terms = [];
+    for (let n = 1; n <= D; n++) for (let j = 0; j <= n; j++) terms.push(G[n - j]?.[j] ?? 0);
+    return {
+      type: 'XPOLYNOM',
+      dz,
+      lines: [X(1, terms.length), X(2, Rn), ...terms.map((v, t) => X(t + 3, v))],
+    };
+  }
+  /** Whether a tangent-frame freeform is written as an Off-Axis Conic Freeform: on a conic (no terms, no toroid), its
+   *  centre on the parent's y axis, to order 20. */
+  const oacf = s =>
+    !!s.F?.tan && !s.A && !s.tor && Math.abs(s.F.x0) < 1e-12 * (1 + s.F.Rn) && s.F.P.length <= 21;
+  /** What a .zmx can't say of rows' freeforms: one with a toroid's sweep, or odd asphere terms; an XY set past order 20.
+   *  '' when nothing. */
+  function ffNote(rows, fields = [0]) {
+    const S = Optics.ffReach(build(rows), rows[0]?.ap, fields);
+    const out = [];
+    S.forEach((s, i) => {
+      if (!s.F || s.gk) return;
+      const who = s.name || 'surface ' + (i + 1);
+      if (s.tor && !s.F.tan) out.push(`${who}: a freeform on a toroid is written without the toroid's sweep`);
+      if (s.A?.some((a, p) => a && p % 2))
+        out.push(`${who}: its odd asphere terms are not written with its freeform`);
+      if (s.ff.type !== 'zern' && s.A?.some((a, p) => a && p > 16 && p % 2 === 0))
+        out.push(`${who}: its asphere terms past r¹⁶ are not written`);
+      if (s.F.tan && !oacf(s)) {
+        const f = ffParent(s);
+        out.push(
+          `${who}: its tangent-frame freeform is refitted in its parent's frame (an Extended Polynomial, ${(f.pv * 1e6).toPrecision(2)} nm PV)`,
+        );
+      } else if (s.F.P.length > 21) out.push(`${who}: ${s.F.tan ? 'OFFAXISCF' : 'XPOLYNOM'} stops at order 20`);
+    });
+    return out.join('; ');
+  }
   /** A surface's exported x and y (Y already times g, the flip): a grating's turned by its groove angle about its axis, so
    *  the DGRATING's grooves (along its x) lie as the row's do (build: across them, −sin·x + cos·y in its frame). */
   function grooveXY(s, X, Y, g) {
@@ -101,10 +253,80 @@
   const nOf = (s, before) => (before ? (s.xIn?.ne ?? s.nIn) : (s.xOut?.ne ?? s.nOut));
   /** Whether rows put light into a crystal as its extraordinary ray (which exports write as isotropic nₑ). */
   const crystals = rows => rows.some(r => r.cax && r.no);
-  function zemax(rows, { fields = [0], lambda = 0.55, lambdas, name = 'Sloptical Design' } = {}) {
+  /** This tool's own crystals as catalogue glasses (NAME, NAME-E), as OpticStudio's BIREFRINGENT catalogue has them. */
+  const ownCrystals = () =>
+    Object.fromEntries(
+      Object.entries(CRYSTAL).flatMap(([k, x]) => [
+        [k, { sell: x.o, cat: 'BIREFRINGENT' }],
+        [k + '-E', { sell: x.e, cat: 'BIREFRINGENT' }],
+      ]),
+    );
+  /** The crystal a catalogue names for medium row m, traced as its extraordinary ray (n its nₑ, no its nₒ, both still the
+   *  catalogue's at lam): its (ordinary) name, or undefined. */
+  function crystalName(m, G, lam) {
+    const gs = G.glasses;
+    const fits = k =>
+      sameTerms(gs[k + '-E']?.sell, m.sell) &&
+      sameTerms(gs[k]?.sell, m.sellO) &&
+      Math.abs(m.n - sellN(m.sell, lam)) < 1e-9 &&
+      Math.abs(m.no - sellN(m.sellO, lam)) < 1e-9;
+    if (!m.sell || !m.sellO) return undefined;
+    return m.glass && fits(m.glass) ? m.glass : Object.keys(gs).find(k => !/-E$/.test(k) && fits(k));
+  }
+  /** Crystals in the export's paths (zemaxConfigs), as OpticStudio's birefringent surfaces: a surface into a crystal (in any
+   *  configuration as its extraordinary ray, its crystal named by a catalogue) a BIRE__IN of that crystal, its axis in the
+   *  surface's frame and the mode each configuration traces (1: extraordinary; 0: ordinary, where the medium is the
+   *  crystal's ordinary glass), the next surface met a BIRE_OUT. Others stay isotropic glass of their nₑ (warned). */
+  function birefringent(paths, G, lam, warnings) {
+    const E = v => (+v).toExponential(15);
+    const nameOf = el => el.lines.find(l => l.startsWith('COMM '))?.slice(5).replace(/_/g, ' ') ?? el.key;
+    const X = new Map();
+    const iso = new Map(); // (key → its name)
+    for (const P of paths)
+      for (const el of P) {
+        if (!el.x || !el.m?.cax || el.mirror || X.has(el.key)) continue;
+        const k = !/</.test(el.key) && crystalName(el.m, G, lam);
+        if (!k || el.type !== 'STANDARD') {
+          iso.set(el.key, nameOf(el));
+          continue;
+        }
+        const ax = [el.X, el.Y, el.Z].map(a => dot(el.x.ax, a)).map(v => (Math.abs(v) < 1e-12 ? 0 : v));
+        X.set(el.key, { k, ax });
+      }
+    for (const P of paths)
+      P.forEach((el, i) => {
+        const c = X.get(el.key);
+        if (!c) return;
+        const e = !!el.m?.cax;
+        if (!e && !sameTerms(el.m?.sell, G.glasses[c.k].sell)) return; // (another medium here)
+        const N = P[i + 1];
+        if (!N || N.mirror || N.type !== 'STANDARD') {
+          iso.set(el.key, nameOf(el));
+          return;
+        }
+        el.type = 'BIRE__IN';
+        el.lines = [
+          ...el.lines.filter(l => !l.startsWith('GLAS ')),
+          `PARM 1 ${e ? 1 : 0}`,
+          ...c.ax.map((v, j) => `PARM ${j + 2} ${E(v)}`),
+          catLine(c.k, G),
+        ];
+        N.type = 'BIRE_OUT';
+      });
+    for (const [k, nm] of iso)
+      if (!X.has(k))
+        warnings.push(`${nm}: a crystal no catalogue names; written as isotropic glass of its nₑ (no birefringence)`);
+  }
+  function zemax(
+    rows,
+    { fields = [0], lambda = 0.55, lambdas, name = 'Sloptical Design', glasses = {}, catalogues = [] } = {},
+  ) {
     const waves = lambdas?.length > 1 ? lambdas : [lambda]; // the primary first
-    const S = build(rows);
-    if (S.dp) return zemaxConfigs([{ rows }], { fields, lambda, lambdas, name }).text; // the way back written out
+    const S = Optics.ffReach(build(rows), rows[0].ap, fields);
+    // the way back written out; crystals as birefringent surfaces
+    if (S.dp || crystals(rows))
+      return zemaxConfigs([{ rows }], { fields, lambda, lambdas, name, glasses, catalogues }).text;
+    const G = { glasses: { ...ownCrystals(), ...glasses }, used: new Set() };
     const E = v => (+v).toExponential(15);
     const out = [];
     const sf = [];
@@ -113,17 +335,19 @@
     let σ = 1; // −1 after an odd number of mirrors
     const frames = [
       { V: [0, 0, 0], ez: [0, 0, 1], lines: ['STOP', 'CURV 0'] },
-      ...S.map((s, i, _, g = σ, __ = s.mirror && (σ = -σ)) => ({
-        V: s.V,
-        ez: s.ez.map(v => g * v),
-        type: s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : s.tor ? 'TOROIDAL' : s.A ? asphType(s) : 'STANDARD',
+      ...S.map((s, i, _, g = σ, __ = s.mirror && (σ = -σ), ff = ffOut(s, g)) => ({
+        V: ff?.frame ? ff.frame.V : ff ? add(s.V, s.ez, ff.dz) : s.V,
+        ez: (ff?.frame?.Z ?? s.ez).map(v => g * v),
+        type:
+          ff?.type ??
+          (s.para ? 'PARAXIAL' : s.gk ? 'DGRATING' : s.tor ? 'TOROIDAL' : s.A ? asphType(s) : 'STANDARD'),
         lines: [
           `COMM ${(s.name || 'S' + (i + 1)).replace(/\s+/g, '_')}`,
           `CURV ${E(g * s.c)}`,
           ...(s.para ? [`PARM 1 ${E(s.f)}`, 'PARM 2 1'] : [`CONI ${E(s.k)}`]), // (an ideal lens: focal length, OPD by integration)
           ...grooves(s, g),
-          ...asphOut(s, g),
-          ...(s.mirror ? ['GLAS MIRROR 0 0 1.5 40 0 0 0 0 0 0'] : glasLine(nOf(s), s, lambda)), // (a crystal: its nₑ, isotropic: see nOf)
+          ...(ff ? ff.lines : asphOut(s, g)),
+          ...(s.mirror ? ['GLAS MIRROR 0 0 1.5 40 0 0 0 0 0 0'] : glasLine(nOf(s), rows[i + 1], lambda, G)),
         ],
       })),
     ];
@@ -149,7 +373,9 @@
             s.ey.map(v => g * v),
             g,
           );
-          return { X, Y, Z: s.ez.map(v => g * v), V: s.V };
+          const ff = ffOut(s, g);
+          if (ff?.frame) return { X: ff.frame.X, Y: ff.frame.Y.map(v => g * v), Z: ff.frame.Z.map(v => g * v), V: ff.frame.V };
+          return { X, Y, Z: s.ez.map(v => g * v), V: ff ? add(s.V, s.ez, ff.dz) : s.V };
         }),
       ];
       frames.forEach((F, i) => {
@@ -193,7 +419,7 @@
       `NAME ${name}`,
       'UNIT MM X W X CM MR CPMM',
       `ENPD ${E(2 * rows[0].ap)}`,
-      'GCAT SCHOTT',
+      `GCAT ${[...new Set(['SCHOTT', ...[...G.used].flatMap(c => c || catalogues)])].join(' ')}`,
       'RAIM 0 0 1 1 0 0 0 0 0',
       `FTYP ${rows[0].R ? 1 : 0} 0 ${fields.length} ${waves.length} 0 0 0`,
       `XFLN ${fields.map(f => (Array.isArray(f) ? f[0] : 0)).join(' ')}`,
@@ -215,8 +441,8 @@
    *  plane where the light came in. Each: { key (the row's id, or its index; '<' marks the way back), V and frame X, Y, Z
    *  (Z the surface's axis, signed so that, as OpticStudio expects, the light travels +Z before an even number of mirrors
    *  and −Z after an odd one), lines (TYPE, COMM, CURV, CONI or PARM, GLAS) }. */
-  function zmxPath(rows, lam) {
-    const S = build(rows);
+  function zmxPath(rows, lam, G, fields = [0]) {
+    const S = Optics.ffReach(build(rows), rows[0].ap, fields);
     const E = v => (+v).toExponential(15);
     const key = i => (rows[i]?.id !== undefined ? String(rows[i].id) : 'r' + i);
     const els = [
@@ -270,46 +496,97 @@
         (s ? s.ey : e.ey).map(v => g * v),
         g,
       );
-      const out = { key: e.key, V: s ? s.V : e.V, X, Y, Z: ez.map(v => g * v) };
+      const ff = s && ffOut(s, g);
+      const out = {
+        key: e.key,
+        V: s ? (ff?.frame ? ff.frame.V : ff ? add(s.V, s.ez, ff.dz) : s.V) : e.V,
+        X: ff?.frame ? ff.frame.X : X,
+        Y: ff?.frame ? ff.frame.Y.map(v => g * v) : Y,
+        Z: (ff?.frame?.Z ?? ez).map(v => g * v),
+      };
       if (!s) return { ...out, type: 'STANDARD', lines: e.plain };
-      out.type = s.para
-        ? 'PARAXIAL'
-        : s.gk
-          ? 'DGRATING'
-          : s.tor
-            ? 'TOROIDAL'
-            : s.A
-              ? asphType(s)
-              : 'STANDARD';
+      out.type = ff
+        ? ff.type
+        : s.para
+          ? 'PARAXIAL'
+          : s.gk
+            ? 'DGRATING'
+            : s.tor
+              ? 'TOROIDAL'
+              : s.A
+                ? asphType(s)
+                : 'STANDARD';
       out.lines = [
         `COMM ${e.name.replace(/\s+/g, '_')}`,
         `CURV ${E(g * s.c)}`,
         ...(s.para ? [`PARM 1 ${E(s.f)}`, 'PARM 2 1'] : [`CONI ${E(s.k)}`]),
         ...grooves(s, g),
-        ...asphOut(s, g),
-        ...(s.mirror ? ['GLAS MIRROR 0 0 1.5 40 0 0 0 0 0 0'] : glasLine(e.n, e.m, lam)),
+        ...(ff ? ff.lines : asphOut(s, g)),
+        ...(s.mirror ? ['GLAS MIRROR 0 0 1.5 40 0 0 0 0 0 0'] : glasLine(e.n, e.m, lam, G)),
       ];
-      return out;
+      // (what a crystal needs: the medium after it, the crystal there as its extraordinary ray)
+      return Object.assign(out, { m: e.m, x: s.xOut, mirror: s.mirror });
     });
   }
 
   /** One .zmx holding several configurations of a design in OpticStudio's multi-configuration editor. designs: [{ name,
-   *  rows }], each a configuration's rows (as configRows gives them: rows shared between configurations carry the same
-   *  id). Every surface any of them meets is in the one lens table, in an order each configuration's own follows; each is
-   *  written as the surface then a coordinate break to the next one (decenter x, y, then tilt about x, y, z), and the
-   *  values that differ between configurations (thicknesses, the breaks, curvatures, conics, paraxial focal lengths,
-   *  comments) go in the editor (THIC, PRAM, CRVT, CONN, MCOM), as do the surfaces a configuration doesn't have (IGNM,
-   *  surface and break together). A double pass (the last row's dp) is written out: the way back as surfaces of its own,
-   *  ending on the pupil plane. Fields, wavelengths and the entrance pupil are the first configuration's (warned when they
-   *  differ); active (an index) is the one saved as current. Returns { text, warnings }. */
+   *  rows, placed }], each a configuration's rows (as configRows gives them: rows shared between configurations carry the
+   *  same id) and, under fixed hardware, the rows another configuration places (placed: Map row id → its index, as
+   *  Optics.exportDesigns gives them). Every surface any of them meets is in the one lens table, in an order each
+   *  configuration's own follows; each is written as the surface then a coordinate break to the next one (decenter x, y,
+   *  then tilt about x, y, z), and the values that differ between configurations (thicknesses, the breaks, curvatures,
+   *  conics, parameters, comments, glasses) go in the editor (THIC, PRAM, CRVT, CONN, MCOM, GLSS, or a model glass's
+   *  MIND and MABB), as do the surfaces a configuration doesn't have (IGNM, surface and break together). A placed surface
+   *  is the placing configuration's in every one (its vertex, frame and terms), so only the breaks around it differ.
+   *  Glasses: a catalogue glass (glasses: parseAGF's, by name, each with its catalogue's name as `cat`; this tool's own
+   *  crystals as OpticStudio's BIREFRINGENT catalogue's) by its name, its catalogue in GCAT (catalogues: names for glasses
+   *  whose catalogue isn't known); else a model glass. A uniaxial crystal a catalogue names (NAME and NAME-E) is written as
+   *  OpticStudio's birefringent pair: the surface into it a BIRE__IN (parameter 1 its mode, 1 for the extraordinary ray and
+   *  0 for the ordinary; 2 to 4 its axis in that surface's frame), the next one a BIRE_OUT; a configuration that traces it
+   *  as its ordinary ray (a row of the crystal's ordinary terms, no axis) gets the same surfaces with the mode 0. A double
+   *  pass (the last row's dp) is written out: the way back as surfaces of its own, ending on the pupil plane. Fields,
+   *  wavelengths and the entrance pupil are the first configuration's (warned when they differ); active (an index) is the
+   *  one saved as current. Returns { text, warnings }. */
   function zemaxConfigs(
     designs,
-    { fields = [0], lambda = 0.55, lambdas, name = 'Sloptical Design', active = 0 } = {},
+    {
+      fields = [0],
+      lambda = 0.55,
+      lambdas,
+      name = 'Sloptical Design',
+      active = 0,
+      glasses = {},
+      catalogues = [],
+    } = {},
   ) {
     const waves = lambdas?.length > 1 ? lambdas : [lambda];
     const E = v => (+v).toExponential(15);
     const warnings = [];
-    const paths = designs.map(d => zmxPath(d.rows, lambda));
+    const G = { glasses: { ...ownCrystals(), ...glasses }, used: new Set() };
+    const paths = designs.map(d => zmxPath(d.rows, lambda, G, d.fields ?? fields));
+    // fixed hardware: a surface another configuration places is that one's (its vertex, frame and terms); its name and its
+    // glass, the medium after it, stay this one's
+    paths.forEach((P, ci) => {
+      for (const el of P) {
+        const p = designs[ci].placed?.get(el.key);
+        const src = p !== undefined && p !== ci && paths[p]?.find(e => e.key === el.key);
+        if (!src?.lines || !el.lines) continue;
+        Object.assign(el, { V: src.V, X: src.X, Y: src.Y, Z: src.Z, type: src.type });
+        const own = l => /^(COMM|GLAS) /.test(l);
+        el.lines = [
+          ...el.lines.filter(l => /^COMM /.test(l)),
+          ...src.lines.filter(l => !own(l)),
+          ...el.lines.filter(l => /^GLAS /.test(l)),
+        ];
+      }
+    });
+    birefringent(paths, G, lambda, warnings);
+    const used = [...G.used];
+    const cats = [
+      ...new Set(['SCHOTT', ...used.filter(Boolean), ...(used.includes('') ? catalogues : [])]),
+    ];
+    if (used.includes('') && !catalogues.length)
+      warnings.push('glasses from a catalogue the file can’t name: add it to the catalogues (GCAT)');
     // one order for every configuration's surfaces: each configuration's own order is kept (a surface met out of the order
     // so far gets an entry of its own)
     const L = [];
@@ -397,12 +674,16 @@
         each(h => val(h.lines, 'CONI') ?? E(0)),
         0,
       );
-      if (base.type === 'PARAXIAL')
+      // the surface's own parameters (a paraxial lens's focal length, a crystal's mode, asphere terms, grooves)
+      const parms = each(h =>
+        Object.fromEntries(h.lines.filter(l => l.startsWith('PARM ')).map(l => l.split(' ').slice(1, 3))),
+      );
+      for (const p of new Set(parms.flatMap(o => Object.keys(o))))
         write(
           'PRAM',
           sEl,
-          each(h => val(h.lines, 'PARM 1') ?? E(0)),
-          1,
+          parms.map(o => o[p] ?? '0'),
+          +p,
         );
       write(
         'MCOM',
@@ -415,10 +696,24 @@
         warnings.push(
           `${key}: its type differs between configurations; written as configuration ${first(j) + 1}'s`,
         );
-      if (differ(each(h => val(h.lines, 'GLAS') ?? '')))
+      if (differ(each(h => h.lines.filter(l => l.startsWith('XDAT')).join('|'))))
         warnings.push(
-          `${key}: its glass differs between configurations; written as configuration ${first(j) + 1}'s`,
+          `${key}: its terms differ between configurations; written as configuration ${first(j) + 1}'s`,
         );
+      // a glass that differs: a model glass's n_d and V_d (MIND, MABB), else the glass by name (GLSS; "" for air)
+      const gl = each(h => (val(h.lines, 'GLAS') ?? '').split(' '));
+      if (differ(gl.map(g => g.join(' ')))) {
+        const named = g => g[0] !== '___BLANK' && g[0] !== 'MIRROR';
+        if (gl.every((g, ci) => !have[ci] || g[0] === '___BLANK')) {
+          write('MIND', sEl, gl.map(g => g[3] ?? '1'), 0);
+          write('MABB', sEl, gl.map(g => g[4] ?? '0'), 0);
+        } else if (gl.every((g, ci) => !have[ci] || named(g)))
+          gl.forEach((g, ci) => op('GLSS', sEl, ci, `"${g[0]}"`));
+        else
+          warnings.push(
+            `${key}: its glass differs between configurations; written as configuration ${first(j) + 1}'s`,
+          );
+      }
     });
     sf.push(['TYPE STANDARD', 'CURV 0', 'DISZ 0']); // the image, on the last surface met
     const r0 = designs[active].rows[0];
@@ -434,7 +729,7 @@
       `NAME ${name}`,
       'UNIT MM X W X CM MR CPMM',
       `ENPD ${E(2 * r0.ap)}`,
-      'GCAT SCHOTT',
+      `GCAT ${cats.join(' ')}`,
       'RAIM 0 0 1 1 0 0 0 0 0',
       `FTYP ${r0.R ? 1 : 0} 0 ${fields.length} ${waves.length} 0 0 0`,
       `XFLN ${fields.map(f => (Array.isArray(f) ? f[0] : 0)).join(' ')}`,
@@ -635,7 +930,7 @@
     };
     const q = add(h.p, s.V, -1);
     if (!D3) {
-      const y = c ? dot(q, [0, ez[2], -ez[1]]) : 0;
+      const y = c || s.F ? dot(q, [0, ez[2], -ez[1]]) : 0; // (a freeform keeps the file's vertex: its terms are about it)
       const th = angleAt(c, s.k, y, dot(q, ez));
       const steep = Math.abs(th) > 80; // near or past an ellipsoid's equator: by angle
       return {
@@ -654,7 +949,7 @@
     const [fx, fy] = fr;
     const zq = dot(q, ez);
     const ρv = add(q, ez, -zq);
-    const ρ = c ? Math.hypot(...ρv) : 0;
+    const ρ = c || s.F ? Math.hypot(...ρv) : 0;
     const Fin = [fx, fy, r.u];
     const ref = Math.abs(dot(fy, ez)) < 0.99 ? fy : fx;
     // (a flat with a rectangular aperture keeps its own y, so the rectangle stays square to the row's axes)
@@ -687,6 +982,109 @@
       fr: carry(fx, fy, r.u, h.u, opt.ex),
       x: opt.ex,
       z: ez,
+    };
+  }
+  /** A file surface's freeform, in its own x, y (lens units f mm each): XPOLYNOM's XDAT 1 its number of terms, 2 its
+   *  normalisation radius, 3 on the terms x, y, x², xy, y², x³, … (by degree, the power of x falling); SZERNSAG's XDAT 1
+   *  its highest term, 2 the radius, 3 on Z1, Z2, … (Zernike Standard: Noll), PARM 9 and 10 its centre's x and y (its
+   *  even terms, PARM 1–8, are read as EVENASPH's). { type, norm, at, c } as a row's ff (see conic.js), or null. P: the
+   *  surface's parameters. */
+  function ffFile(type, z, f, P) {
+    const X = k => {
+      const v = +z.XDAT?.find(a => +a[0] === k)?.[1];
+      return isFinite(v) ? v : 0;
+    };
+    if (type === 'OFFAXISCF') {
+      // XDAT 1 the off-axis distance Y0, 2 its number of terms, 3 the normalisation radius, 4 on the terms x, y, x², xy,
+      // y², …: in the plane tangent to the parent at (0, Y0), along its normal (see conic.js ffTan); the base conic's
+      // (CURV, CONI) to place it (tb)
+      const N = Math.round(X(2));
+      const c = {};
+      for (let n = 1, t = 1; t <= N; n++)
+        for (let j = 0; j <= n && t <= N; j++, t++) X(t + 3) && (c[`${n - j},${j}`] = X(t + 3) * f);
+      return {
+        type: 'xy',
+        frame: 'tangent',
+        norm: (X(3) || 1) * f,
+        at: [0, X(1) * f],
+        c,
+        tb: { c: +(z.CURV?.[0]?.[0] ?? 0) / f, k: +(z.CONI?.[0]?.[0] ?? 0) },
+      };
+    }
+    if (type === 'IRREGULA') return irregular(z, f, P);
+    if (type !== 'XPOLYNOM' && type !== 'SZERNSAG') return null;
+    const N = Math.round(X(1));
+    const norm = X(2) * f;
+    if (!(N > 0) || !(norm > 0)) return null;
+    const c = {};
+    if (type === 'SZERNSAG') for (let j = 1; j <= N; j++) X(j + 2) && (c[j] = X(j + 2) * f);
+    else
+      for (let n = 1, t = 1; t <= N; n++)
+        for (let j = 0; j <= n && t <= N; j++, t++) X(t + 2) && (c[`${n - j},${j}`] = X(t + 2) * f);
+    const at = type === 'SZERNSAG' ? [P(9) * f, P(10) * f] : [0, 0];
+    return { type: type === 'SZERNSAG' ? 'zern' : 'xy', norm, at, c };
+  }
+  /** The freeform fz (a row's ff, its centre given: in the frame whose x axis is X and axis Z, world; ffFile's, the file
+   *  surface's own) as a row's ff in the frame x, y, z that shares its vertex (z = ±Z): the same surface. Its own u axis
+   *  (rot from X) is turned to the new frame; its centre is carried; where z = −Z its sag changes sign and its v is read
+   *  reversed (v′ = −v, so u, v′ keep the frame's handedness: the terms odd in v change sign too). */
+  /** An Irregular surface's (IRREGULA) terms as a freeform about its vertex: Zs ρ⁴ + Za ρy² + Zc ρ² ρy (PARM 5–7, lens
+   *  units; ρ = r over its semi-diameter), or null — with its decenter, tilt or turn of the terms (PARM 1–4, 8), which
+   *  aren't read, or none. Its base conic is a standard surface's. */
+  function irregular(z, f, P) {
+    if ([1, 2, 3, 4, 8].some(k => P(k))) return null;
+    const [s4, a2, c3] = [5, 6, 7].map(k => P(k) * f);
+    const sd = +(z.DIAM?.[0]?.[0] ?? 0) * f;
+    if (!(sd > 0) || !(s4 || a2 || c3)) return null;
+    const c = { '4,0': s4, '2,2': 2 * s4, '0,4': s4, '0,2': a2, '2,1': c3, '0,3': c3 };
+    for (const k in c) if (!c[k]) delete c[k];
+    return { type: 'xy', norm: sd, at: [0, 0], c };
+  }
+  /** fz's terms with g's added (both XY, about one centre in one plane; g's renormalised to fz's radius). */
+  function ffSum(fz, g) {
+    const c = { ...fz.c };
+    for (const [k, a] of Object.entries(g.c)) {
+      const [i, j] = k.split(',').map(Number);
+      c[k] = (c[k] ?? 0) + a * (fz.norm / g.norm) ** (i + j);
+    }
+    return { ...fz, c };
+  }
+  function ffIn(fz, X, Z, x, y, z) {
+    const σ = dot(z, Z) < 0 ? -1 : 1;
+    const Y = cross(Z, X);
+    const r0 = ((fz.rot || 0) * Math.PI) / 180;
+    const u = add(
+      X.map(v => v * Math.cos(r0)),
+      Y,
+      Math.sin(r0),
+    );
+    const odd = k => (fz.type === 'zern' ? nollNM(+k)[2] < 0 : +String(k).split(',')[1] % 2);
+    const C = Object.fromEntries(
+      Object.entries(fz.c).map(([k, v]) => [k, σ * (σ < 0 && odd(k) ? -1 : 1) * v]),
+    );
+    const rot = (Math.atan2(dot(u, y), dot(u, x)) * 180) / Math.PI;
+    const w = add(
+      X.map(v => v * fz.at[0]),
+      Y,
+      fz.at[1],
+    ); // (its centre, from the vertex)
+    const at = [dot(w, x), dot(w, y)].map(v => (Math.abs(v) < 1e-12 * (1 + fz.norm) ? 0 : v));
+    let turn = rot;
+    if (fz.frame === 'tangent') {
+      // its own u axis and plane's normal (from its base, tb), carried: the turn is read off the new plane's x
+      const W = v => add(add(X.map(a => a * v[0]), Y, v[1]), Z, v[2]);
+      const L = v => [dot(v, x), dot(v, y), dot(v, z)];
+      const n = ffTan(fz.tb, ...fz.at).n;
+      const nn = L(W(n)).map(v => σ * v);
+      turn = ffRot(L(W(ffU(n, [1, 0, 0], fz.rot || 0))), nn, [1, 0, 0]);
+    }
+    return {
+      type: fz.type,
+      ...(fz.frame && { frame: fz.frame }),
+      norm: fz.norm,
+      at,
+      ...(Math.abs(turn) > 1e-9 && { rot: turn }),
+      c: C,
     };
   }
   /** A grating's row values: gr { lines, order, y: its y (the way its order counts) in the frame of the placed row pl }.
@@ -722,6 +1120,8 @@
     'CONN',
     'PRAM',
     'GLSS',
+    'MIND',
+    'MABB',
     'MCOM',
     'SDIA',
     'IGNM',
@@ -753,6 +1153,8 @@
         else if (op === 'SDIA') z.DIAM = [[a[2], ...(z.DIAM?.[0]?.slice(1) ?? [])]];
         else if (op === 'PRAM') z.PARM = [...(z.PARM ?? []).filter(p => +p[0] !== +a[4]), [a[4], a[2]]];
         else if (op === 'MCOM') z.COMM = [(quoted(a) ?? '').split(' ').filter(Boolean)];
+        else if ((op === 'MIND' || op === 'MABB') && z.GLAS?.[0]?.[0] === '___BLANK')
+          z.GLAS = [z.GLAS[0].map((v, i) => (i === (op === 'MIND' ? 3 : 4) ? a[2] : v))]; // (a model glass's n_d, V_d)
         else if (op === 'GLSS') {
           const g = quoted(a) ?? '';
           if (!g) delete z.GLAS;
@@ -797,7 +1199,7 @@
    *  ones it doesn't ignore, and the values that differ between them its own. The saved configuration is the active one.
    *  The plane ('auto') is one they all lie in, else 3D. Returns fromZemax's result for the saved configuration, its rows
    *  with ids, plus configs. */
-  function fromZemaxConfigs(txt, { plane, keepDummies, n, glasses }) {
+  function fromZemaxConfigs(txt, { plane, keepDummies, n, glasses, fixed }) {
     const head = {};
     for (const raw of txt.split(/\r?\n/)) {
       if (!raw.trim() || /^\s/.test(raw)) continue;
@@ -922,10 +1324,16 @@
       return base;
     });
     const sys = { rows: [], configs: { active: mi, show: [], list, rows: pool } };
+    // the file's hardware is the same in every configuration where they share it: fixed hardware, if that keeps them
+    const follow = fixed ? Optics.fixAsBuilt?.(sys) : null;
     const rows = Optics.configRows(sys, mi);
     const counts = rowsOf.map(rs => rs.length - 1);
+    const who = ids => ids.map(id => pool.find(r => r.id === id)?.name || 'surface ' + id.slice(1)).join(', ');
     warnings.add(
-      `${n} configurations${ok.length < n ? ` (${ok.length} imported)` : ''}: ${list.map((c, ci) => `${c.name} (${counts[ci]} surfaces)`).join('; ')}. The saved one is shown; each leaves out the surfaces it ignores.`,
+      `${n} configurations${ok.length < n ? ` (${ok.length} imported)` : ''}: ${list.map((c, ci) => `${c.name} (${counts[ci]} surfaces)`).join('; ')}. The saved one is shown; each leaves out the surfaces it ignores.` +
+        (follow
+          ? ` Fixed hardware: each optic they share is placed by the first configuration having it${follow.length ? `, but for ${who(follow)}, which follow their beam (the file moves them)` : ''}.`
+          : ''),
     );
     return {
       ...main,
@@ -941,10 +1349,11 @@
    *  the stop, fields, wavelengths, the aperture and surface comments. Several configurations: all of them, as this tool's
    *  configurations (fromZemaxConfigs; `configs: false` for the saved one alone, `config: k` for configuration k alone),
    *  each without the surfaces it ignores (IGNM, IGNR in the multi-configuration editor) and with its own fields and
-   *  wavelengths where they differ (XFIE, YFIE, WAVE; kept on its pupil row as fields, lam, lams). Also read: diffraction
+   *  wavelengths where they differ (XFIE, YFIE, WAVE; kept on its pupil row as fields, lam, lams), and as fixed hardware
+   *  where that keeps them as the file has them (Optics.fixAsBuilt; `fixed: false` not to try). Also read: diffraction
    *  gratings (rows with lines, order, groove; the primary wavelength then on the pupil row as lam), birefringent
    *  surfaces (a known crystal traced as its ordinary ray, or its extraordinary one with the crystal axis: rows with no,
-   *  abbeO, cax), non-sequential components (left out), and rectangular apertures (SQAP: rows with ap and apX, about where the axis ray lands). Ignored, with a warning where they
+   *  abbeO, cax), non-sequential components (left out), and rectangular apertures (SQAP: rows with ap and apX, decentred by OBDC as apAt). Ignored, with a warning where they
    *  occur: solves, aspheric and other higher-order terms, apertures, and (in a plane) anything out of it. plane: the
    *  file's global plane drawn as this tool's y–z plane: 'yz' (the default, as OpticStudio's Cross-Section layout; out of
    *  it: decenters in x, tilts about y), 'xz' (global x drawn as y; for systems folded in x–z), '3d', or 'auto' (the first
@@ -970,21 +1379,26 @@
       axisZ = false,
       vertices = false,
       glasses = {},
+      fixed = true,
+      frames = false,
+      framesOnly = false,
+      resolve = false,
       cbSet = {}, // (internal: chief-ray solves worked out for this configuration, { surface: { parameter: value } })
       pass = 0, // (internal: imports so far while working them out)
     } = {},
   ) {
+    const more = { frames, framesOnly, resolve }; // (passed on to imports of the same file)
     if (configs && config === undefined) {
       const n = +/^MNUM\s+(\d+)/m.exec(txt)?.[1] || 1;
-      if (n > 1) return fromZemaxConfigs(txt, { plane, keepDummies, n, glasses });
+      if (n > 1) return fromZemaxConfigs(txt, { plane, keepDummies, n, glasses, fixed });
     }
     if (plane === 'auto') {
       // the first plane the system lies in (its own y–z, else x–z), else 3D
       for (const p of ['yz', 'xz']) {
-        const im = fromZemax(txt, { plane: p, keepDummies, config, configs, vertices, glasses });
+        const im = fromZemax(txt, { plane: p, keepDummies, config, configs, vertices, glasses, ...more });
         if (!im.warnings.some(w => /out of the/.test(w))) return im;
       }
-      return fromZemax(txt, { plane: '3d', keepDummies, config, configs, vertices, glasses });
+      return fromZemax(txt, { plane: '3d', keepDummies, config, configs, vertices, glasses, ...more });
     }
     if (!['yz', 'xz', '3d'].includes(plane)) throw Error(`plane ${plane}: choose yz or xz (or 3d)`);
     const D3 = plane === '3d'; // 3D: keep x (tilts about y and z, decenters in x)
@@ -1123,6 +1537,9 @@
     // does. Each: its surface, where it falls among A, its frame before it, its order, tilt z, solved parameters, values,
     // and whether its solve is of that form (others, PPAR p -1 1 3 say, name something not known here: kept).
     const cbs = [];
+    const fr = {}; // (frames: each surface's own frame, in the file's global coordinates and units, by surface number)
+    let comp = null; // (a composite surface's member, waiting for the surface it adds to)
+    const composite = {}; // (frames: what each member adds, by the surface it adds to, in that one's own frame)
     if (isFinite(obj)) O = [0, 0, obj];
     for (const z of Z.slice(1)) {
       if (ignored.has(z.i)) continue;
@@ -1156,7 +1573,7 @@
         brk(...b.slice(3, 8).map(num), +b[1]);
       };
       const sv =
-        type === 'COORDBRK' && conf !== saved
+        type === 'COORDBRK' && (conf !== saved || resolve)
           ? [1, 2, 3, 4].filter(k => z.PPAR?.some(a => +a[0] === k && a[1] === '-1'))
           : [];
       if (sv.length)
@@ -1171,6 +1588,29 @@
           v: [1, 2, 3, 4].map(P),
           known: z.PPAR.every(a => a[1] !== '-1' || (+a[2] === 1 && !+a[3])),
         });
+      // a composite surface's member (the 11th HIDE flag): its sag is added to the next surface's (in one frame, no
+      // thickness between), and it is not met by itself. Read: an Irregular surface's terms (see irregular); a plain
+      // plane adds nothing.
+      if (type !== 'COORDBRK' && z.HIDE?.[0]?.[10] === '1') {
+        tdc(1);
+        const g = type === 'IRREGULA' && !get(z, 'CURV') && !get(z, 'CONI') && irregular(z, f, P);
+        const none = type === 'STANDARD' && !get(z, 'CURV');
+        if (g) comp = { ff: g, O: [...O], M: M.map(r => [...r]), i: z.i };
+        else if (!none) warn(`surface ${z.i} (${type}), part of a composite surface: left out`);
+        if (t) warn(`surface ${z.i}, part of a composite surface: its thickness (${t}) is kept`);
+        tdc(2);
+        if (frames) fr[z.i] = { O: [...O], X: [0, 1, 2].map(i => M[i][0]), Y: [0, 1, 2].map(i => M[i][1]), Z: [0, 1, 2].map(i => M[i][2]) };
+        O = add(O, col(M, [0, 0, t]));
+        continue;
+      }
+      // the composite's terms go with this surface only where it lies in the same frame
+      let cmp = null;
+      if (comp) {
+        const same = Math.hypot(...add(O, comp.O, -1)) < 1e-9 && M.every((r, i) => r.every((v, j) => Math.abs(v - comp.M[i][j]) < 1e-12));
+        if (same && type !== 'COORDBRK' && type !== 'SZERNSAG') cmp = composite[z.i] = comp.ff;
+        else warn(`surface ${comp.i}, part of a composite surface: left out (the surface after it is ${type === 'SZERNSAG' ? 'a Zernike sag' : 'elsewhere'})`);
+        comp = null;
+      }
       if (type === 'COORDBRK') brk(P(1), P(2), P(3), P(4), P(5), P(6));
       else {
         tdc(1);
@@ -1207,7 +1647,7 @@
         else if (type === 'BIRE_OUT' || mirror || !xt) xtal = mirror ? xtal : null;
         if (xt && (bire || xtal || !GLASS[g[0].toUpperCase()])) {
           [n, abbe, sell] = crystal(xt[xtal?.e ? 'e' : 'o'], lambda, lamFar);
-          glass = null;
+          glass = xt !== own || CRYSTAL[gn] ? gn : null; // (the crystal's name, when these are its terms)
         } else if (!mirror) {
           // a catalogue glass by its name (the n_d, V_d written beside it are often placeholders); a model glass
           // (___BLANK) by those values; another name by them when they look real, else n = 1.5
@@ -1258,6 +1698,10 @@
             'ODDASPHE',
             'ODDASPH',
             'XASPHERE',
+            'XPOLYNOM',
+            'SZERNSAG',
+            'OFFAXISCF',
+            ...(type === 'IRREGULA' && (irregular(z, f, P) || ![1, 2, 3, 4, 8].some(P)) ? ['IRREGULA'] : []),
             'BIRE__IN',
             'BIRE_OUT',
             'DGRATING',
@@ -1266,11 +1710,20 @@
           warn(`${type} surface${nm ? ` (${nm})` : ''} read as a standard surface`);
         else if (['BICONICX', 'BICONIC', 'XASPHERE'].includes(type) && z.PARM?.some(p => +p[1]))
           warn(`higher-order terms of ${type} surfaces ignored`);
+        // a freeform in the file's own x, y (see ffFile), with a composite's terms (in the same plane and frame)
+        let ffz = ffFile(type, z, f, P);
+        if (cmp) ffz = ffz ? ffSum(ffz, cmp) : cmp;
+        if (ffz && type === 'SZERNSAG' && !P(0))
+          warn(
+            `${nm || 'surface ' + z.i}: its Zernike terms are traced beyond their normalisation radius too (OpticStudio drops them there)`,
+          );
+        if (type === 'XPOLYNOM' && z.PARM?.some(p => +p[1]))
+          warn(`${nm || 'surface ' + z.i}: XPOLYNOM parameters (other than its terms) ignored`);
         const odd = type === 'ODDASPHE' || type === 'ODDASPH';
         const tor = type === 'TOROIDAL'; // (PARM 1 its radius of rotation, 0 for none; 2 … 9 the y–z curve's y², y⁴, … terms)
         // the terms by power, in mm: EVENASPH's PARM i is the r²ⁱ term, ODDASPHE's the rⁱ term, TOROIDAL's i + 1 the y²ⁱ term
         const asph =
-          (type === 'EVENASPH' || odd || tor) &&
+          (type === 'EVENASPH' || type === 'SZERNSAG' || odd || tor) &&
           asphA(
             Object.fromEntries(
               [1, 2, 3, 4, 5, 6, 7, 8].map(i => [
@@ -1287,20 +1740,32 @@
         const sq = z.SQAP?.[0]; // a rectangular aperture: its half-widths in x and y
         // its centre: the vertex, moved by the aperture's own decenter (OBDC x y)
         const dc = add(O, col(M, [num(z.OBDC?.[0]?.[0]) * f, num(z.OBDC?.[0]?.[1]) * f, 0]));
+        if (frames) fr[z.i] = { O: [...O], X: ax(0), Y: ax(1), Z: ax(2) };
+        // an off-axis conic freeform's frame is its parent's tangent plane at (0, Y0): the surface is placed by its
+        // parent's (vertex and axis), as a standard one is
+        let [Vs, axs] = [O, ax];
+        if (type === 'OFFAXISCF') {
+          const { T, n, ex, ey } = ffTan(ffz.tb, ...ffz.at);
+          const tc = v => [dot(v, ex), dot(v, ey), dot(v, n)]; // (a parent vector, in the tangent plane's frame)
+          Vs = add(O, col(M, tc(T)), -1);
+          axs = j => col(M, tc([0, 1, 2].map(i => +(i === j))));
+        }
         A.push({
           ...(nsc && { nsc }),
           ...(+sq?.[0] > 0 &&
             +sq[1] > 0 && { rect: [+sq[0] * f, +sq[1] * f], C: D3 ? dc : [0, dc[inP], dc[2]] }),
           ...(gr && { gr }),
           ...(tor && { tor, cx: P(1) ? 1 / (P(1) * f) : 0 }),
+          // its x axis (drawn: in the y–z plane the file's x is across it; in the x–z plane, the drawn y)
+          ...(ffz && { ffz, ffX: D3 ? axs(0) : plane === 'xz' ? unit(drawn(axs(0))) : [1, 0, 0] }),
           // in a crystal as its extraordinary ray: the ordinary index (and Abbe number) and the crystal axis (sign free)
           ...(xtal?.e &&
             !mirror && { xo: xtal.o, cax: D3 ? xtal.ax : [xtal.ax[outP], xtal.ax[inP], xtal.ax[2]] }),
           zi: z.i,
           name: nm,
-          V: D3 ? [...O] : [0, O[inP], O[2]],
-          ez: D3 ? ax(2) : unit([0, ez[inP], ez[2]]),
-          ...(D3 && { ex: ax(0), ey: ax(1) }),
+          V: D3 ? [...Vs] : [0, Vs[inP], Vs[2]],
+          ez: D3 ? axs(2) : unit([0, axs(2)[inP], axs(2)[2]]),
+          ...(D3 && { ex: axs(0), ey: axs(1) }),
           c: para ? 0 : get(z, 'CURV') / f,
           k: para ? 0 : get(z, 'CONI'),
           ...(asph && { A: asph }),
@@ -1322,6 +1787,7 @@
           ? 'geometry out of the y–z plane (decenters in x, tilts about y or z) projected onto it (import in 3D to keep it)'
           : 'geometry out of the x–z plane (decenters in y, tilts about x or z) projected onto it (import in 3D to keep it)',
       );
+    if (framesOnly && !cbs.length) return { frames: fr, composite, f, warnings: [...warnings] }; // (the frames alone: nothing to trace for)
     // Trace in global coordinates, aiming at the stop centre. Object space: collimated along the object z axis, or from the object point.
     const surf = (a, T = x => x, D = x => x, Dx = D) => {
       const ez = D(a.ez);
@@ -1332,6 +1798,13 @@
         ...(a.C && { C: T(a.C) }), // (a rectangular aperture's centre)
         ez,
         ...(a.ex ? { ex: D(a.ex), ey: D(a.ey) } : { ey: [0, ez[2], -ez[1]] }),
+        ...(a.ffz && {
+          F: ffBuild(
+            ffIn(a.ffz, Dx(a.ffX), ez, a.ex ? D(a.ex) : [1, 0, 0], a.ex ? D(a.ey) : [0, ez[2], -ez[1]], ez),
+            0,
+            a,
+          ),
+        }),
         ...(a.gr && {
           // a grating, for hit: its order counts along the file's y (in a plane: this frame's y, or against it)
           gk: a.gr.order * a.gr.lines * 1e-3,
@@ -1507,6 +1980,7 @@
           axisZ,
           vertices,
           glasses,
+          ...more,
           cbSet: set,
           pass: pass + 1,
         });
@@ -1596,6 +2070,7 @@
         ...pl.row,
         ...(a.gr && grating(a.gr, Td(a.gr.y), pl)),
         ...(a.rect && rectAp(a, s, h, pl)),
+        ...(a.ffz && { ff: ffIn(a.ffz, Tx(a.ffX), s.ez, pl.x, cross(pl.z, pl.x), pl.z) }),
         _zi: a.zi, // (the file's surface: what identifies it across configurations)
         _drop: plain && (s.hidden || !a.name), // (a dummy plane: see below)
         _nsc: plain && a.nsc, // (a non-sequential group's port: never kept)
@@ -1618,8 +2093,8 @@
     // breaks, solves and merit-function targets, are dropped: the axis runs straight through them, so the distance to them
     // and on from them add up. Named, visible ones (focal planes, pupil planes, stops) are kept.
     /** A surface's rectangular aperture (a.rect: half-widths along the file's x and y) as row values: ap along the row's y,
-     *  apX along its x, about where the axis ray lands, which must be near the aperture's own centre (s.C: the vertex,
-     *  moved by its decenter); a note when it lands more than 1% of a half-width off it. */
+     *  apX along its x, centred on the aperture's own centre (s.C: the vertex, moved by its decenter): apAt, its offset
+     *  from where the axis ray lands, in the row's x and y (projected: exact on a flat). */
     function rectAp(a, s, h, pl) {
       const who = a.name || 'surface ' + a.zi;
       const az = D3
@@ -1629,18 +2104,13 @@
           : 0; // (the file's y in the row's frame)
       const q = Math.round(az / 90);
       const [apX, ap] = q % 2 ? [a.rect[1], a.rect[0]] : a.rect;
-      const off = Math.hypot(...add(h.p, s.C ?? s.V, -1));
-      if (off > Math.min(ap, apX) / 2)
-        return void warn(`${who}: its rectangular aperture is not centred on the beam; left out`);
-      if (off > 0.01 * Math.min(ap, apX))
-        warn(
-          `${who}: its rectangular aperture is centred where the axis ray lands, ${+off.toPrecision(2)} mm from its own centre`,
-        );
+      const o = add(s.C ?? s.V, h.p, -1);
+      const at = [pl.x, cross(pl.z, pl.x)].map(e => +dot(o, e).toFixed(12) || 0);
       if (Math.abs(az - 90 * q) > 1)
         warn(
           `${who}: its rectangular aperture is turned ${+(az - 90 * q).toFixed(1)}° about the axis; drawn square to the surface’s own axes`,
         );
-      return { ap, apX };
+      return { ap, apX, ...(Math.hypot(...at) > 1e-9 * Math.min(ap, apX) && { apAt: at }) };
     }
     const dropped = [];
     for (let i = rows.length - 2; i > 0; i--)
@@ -1652,7 +2122,10 @@
     for (const r of rows) {
       delete r._drop;
       delete r._nsc;
-      if (config === undefined) delete r._zi;
+      if (config === undefined) {
+        r.id = r._zi === undefined ? 'p' : 'z' + r._zi; // (the file's surface, as fromZemaxConfigs names them)
+        delete r._zi;
+      }
     }
     if (dropped.length)
       warn(
@@ -1721,6 +2194,9 @@
       missing: [...missing].sort(),
       catalogues: head.GCAT?.[0] ?? [],
       ...(vertices && { vertices: vx }),
+      // the file's frames (see above), and this tool's frame in the file's coordinates: its origin E and axes (in a plane,
+      // drawn coordinates: the file's x–z plane drawn as y–z), the file's units, and the chief-ray solves worked out
+      ...(frames && { frames: fr, composite, place: { E, X: Xw, Y: Yw, Z: u0, xz: plane === 'xz' }, f, solved: cbSet }),
     };
   }
 
@@ -1797,7 +2273,24 @@
       }
       out.at(-1).t = dot(add(h.p, r.p, -1), r.u);
       const pl = placed(g, r, h, d3, fr);
-      out.push({ name: row.name ?? g.name ?? '', ...pl.row, ...(row.ap && { ap: row.ap }) });
+      // a freeform: carried into the row's frame (its own frame's x: in a plane, the shared x)
+      const ff =
+        g.F &&
+        g.ff &&
+        ffIn(
+          { ...g.ff, at: [g.F.x0, g.F.y0], tb: g.F.base },
+          g.ex ?? [1, 0, 0],
+          g.ez,
+          pl.x,
+          cross(pl.z, pl.x),
+          pl.z,
+        );
+      out.push({
+        name: row.name ?? g.name ?? '',
+        ...pl.row,
+        ...(ff && { ff }),
+        ...(row.ap && { ap: row.ap }),
+      });
       fr = pl.fr;
       r = h;
     }
@@ -1932,6 +2425,7 @@
 
   Object.assign(Optics, {
     zemax,
+    ffNote,
     decodeText,
     crystals,
     nOf,
@@ -1946,6 +2440,7 @@
     planeAt,
     frameAt,
     zemaxConfigs,
+    zmxParts: { zmxPath, ownCrystals, catLine }, // (for zemaxEdit: an export's surfaces, before they become a file)
   });
   if (typeof module === 'object') module.exports = Optics;
 })(typeof module === 'object' ? require('./edit.js') : globalThis.Optics);

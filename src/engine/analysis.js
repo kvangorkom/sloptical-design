@@ -286,11 +286,12 @@
 
   /** Whether curved mirror i (0-based) images perfectly (null when it isn't a curved mirror): one of its foci sits on the focus of
    *  the beam arriving at it (it then images that point on its other focus, at infinity for a paraboloid), or, in a collimated
-   *  beam, it is a paraboloid whose axis is parallel to the beam. Geometry only; locks don't matter. Asphere terms or a toroid: never. */
+   *  beam, it is a paraboloid whose axis is parallel to the beam. Geometry only; locks don't matter. Asphere terms, a toroid or a
+   *  freeform: never. */
   function stigmatic(S, i, tol = 1e-7) {
     const s = S[i];
     if (!s?.mirror || !s.c) return null;
-    if (s.A || s.tor) return false;
+    if (s.A || s.tor || s.F) return false;
     const fin = inFocus(S, i);
     if (fin) {
       const L = Math.hypot(...add(fin, s.P, -1)) + Math.abs(1 / s.c);
@@ -899,7 +900,10 @@
   //   edge   the sphere tangent at the aperture centre through its rim (the mean of the rim's curvatures from the centre: on
   //          axis, CODE V's vertex-and-edge sphere)
   //   para   the paraboloid of least RMS departure, free in vertex radius and pose: an off-axis parabola for a segment
+  //   oap    the conic of least RMS departure, free in vertex radius, conic constant and pose: the best-fit off-axis conic
+  //          (what a freeform departs from as made: the manufacturing number)
   //   base   the surface's own conic (R, k) without its terms or toroidal sweep: what the terms add
+  //   ff     the surface without its freeform: the freeform alone (its sag, along the parent's axis)
 
   /** Rotate v about axis vector w by |w| radians (Rodrigues). */
   const spin = (v, w) => {
@@ -907,7 +911,15 @@
     if (!a) return v;
     const k = w.map(x => x / a);
     const [c, s] = [Math.cos(a), Math.sin(a)];
-    return add(add(v.map(x => x * c), cross(k, v), s), k, dot(k, v) * (1 - c));
+    return add(
+      add(
+        v.map(x => x * c),
+        cross(k, v),
+        s,
+      ),
+      k,
+      dot(k, v) * (1 - c),
+    );
   };
   /** Solve the small system A x = b (Gaussian elimination, partial pivoting). */
   function solveN(A, b) {
@@ -971,8 +983,8 @@
   }
 
   /** Sag and aspheric departure of built surface s over an aperture: { ap, apX } (a radius, or half-widths apX × ap) about
-   *  `at` ([x, y] in loc coordinates; default its centre), from reference `ref` ('bfs', 'edge', 'para', 'base'; see above),
-   *  on an n × n grid. Returns { u, v (the grid's loc x and y, from `at`), sag, dep (n rows of n: z − z(centre), departure;
+   *  `at` ([x, y] in loc coordinates; default its centre), from reference `ref` ('bfs', 'edge', 'para', 'oap', 'base', 'ff'; see above),
+   *  on an n × n grid ('oap': k too, fit.k; 'ff': the freeform alone, its sag). Returns { u, v (the grid's loc x and y, from `at`), sag, dep (n rows of n: z − z(centre), departure;
    *  NaN off the aperture), cuts { x, y: { t, sag, dep } } (through the centre), fit (the reference: R; a paraboloid's oad,
    *  its axis's distance from the centre, and tilt, its axis's angle to the parent's, deg; a best-fit sphere's centre, off
    *  the centre's normal), pv, rms (departure, about its mean), slope (the largest departure gradient, rad), sagPV }; null
@@ -981,7 +993,8 @@
     if (s.seg || s.para || !(ap > 0)) return null;
     const rect = apX > 0;
     const [hx, hy] = rect ? [apX, ap] : [ap, ap];
-    const inside = (u, v) => (rect ? Math.abs(u) <= hx && Math.abs(v) <= hy : u * u + v * v <= ap * ap * (1 + 1e-12));
+    const inside = (u, v) =>
+      rect ? Math.abs(u) <= hx && Math.abs(v) <= hy : u * u + v * v <= ap * ap * (1 + 1e-12);
     const pt = (u, v) => {
       const x = at[0] + u;
       const y = s.d + at[1] + v;
@@ -999,13 +1012,24 @@
     const w0 = turn([0, 0, 1], N0);
     const X0 = spin([1, 0, 0], w0);
     const Y0 = spin([0, 1, 0], w0);
-    const fromT = q => add(add(X0.map(v => v * q[0]), Y0, q[1]), N0, q[2]); // tangent coordinates → local
+    const fromT = q =>
+      add(
+        add(
+          X0.map(v => v * q[0]),
+          Y0,
+          q[1],
+        ),
+        N0,
+        q[2],
+      ); // tangent coordinates → local
     const grid = m => Array.from({ length: m }, (_, i) => -1 + (2 * i) / (m - 1));
     const samples = m =>
       grid(m).flatMap(b => grid(m).flatMap(a => (inside(a * hx, b * hy) ? [pt(a * hx, b * hy)] : [])));
     const rimPts = rect
       ? grid(17).flatMap(t => [pt(t * hx, -hy), pt(t * hx, hy), pt(-hx, t * hy), pt(hx, t * hy)])
-      : Array.from({ length: 72 }, (_, i) => pt(ap * Math.cos((i * Math.PI) / 36), ap * Math.sin((i * Math.PI) / 36)));
+      : Array.from({ length: 72 }, (_, i) =>
+          pt(ap * Math.cos((i * Math.PI) / 36), ap * Math.sin((i * Math.PI) / 36)),
+        );
     // the sphere tangent at the centre through the rim: κ = 2h / |p − P0|² for each rim point, averaged
     const κE =
       rimPts.reduce((a, p) => {
@@ -1018,24 +1042,33 @@
     // centre (moved along N0) with its normal there along N0 turned by α, by the least rotation. So each parameter is its
     // own shape (power; astigmatism and coma; tilt; piston), as rigid tilts and sideways moves of a paraboloid are not.
     const sphere = θ => {
-      const w = add(X0.map(x => x * θ[2]), Y0, θ[3]);
+      const w = add(
+        X0.map(x => x * θ[2]),
+        Y0,
+        θ[3],
+      );
       return { O: add(P0, N0, θ[1]), X: spin(X0, w), Y: spin(Y0, w), Z: spin(N0, w), κ: θ[0], k: 0 };
     };
-    const paraboloid = ([κ, hx, hy, pz, ax, ay]) => {
-      const Q = [hx, hy, (κ * (hx * hx + hy * hy)) / 2];
-      const w = turn(unit([-κ * hx, -κ * hy, 1]), spin([0, 0, 1], [ax, ay, 0]));
+    // (an off-axis conic, θ[6] its k: the same with the conic's own sag and normal at (hx, hy))
+    const paraboloid = ([κ, hx, hy, pz, ax, ay, k = -1]) => {
+      const r2 = hx * hx + hy * hy;
+      const sl = 2 * Optics.dsag(κ, k, r2);
+      const Q = [hx, hy, k === -1 ? (κ * r2) / 2 : sag(κ, k, r2)];
+      const w = turn(unit([-sl * hx, -sl * hy, 1]), spin([0, 0, 1], [ax, ay, 0]));
       const [X, Y, Z] = [
         [1, 0, 0],
         [0, 1, 0],
         [0, 0, 1],
       ].map(e => fromT(spin(e, w)));
       const O = add(add(add(add(P0, N0, pz), X, -Q[0]), Y, -Q[1]), Z, -Q[2]);
-      return { O, X, Y, Z, κ, k: -1 };
+      return { O, X, Y, Z, κ, k };
     };
     const parentF = { O: [0, 0, 0], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
     let R; // the reference: a conic posed in the local frame
     const fit = {};
-    if (ref === 'base') {
+    if (ref === 'ff') {
+      R = null; // (the freeform's own sag: see depAt)
+    } else if (ref === 'base') {
       R = { ...parentF, κ: s.c, k: s.k };
       fit.R = s.c ? 1 / s.c : Infinity;
       fit.k = s.k;
@@ -1043,16 +1076,25 @@
       R = sphere([κE, 0, 0, 0]);
       fit.R = κE ? 1 / κE : Infinity;
     } else {
-      const para = ref === 'para';
+      const oap = ref === 'oap';
+      const para = ref === 'para' || oap;
       const pose = para ? paraboloid : sphere;
       // from the surface's own parent (where the centre lies on it) or the sphere through the rim; fitted on a coarse grid,
-      // then on the grid reported on (so its RMS there is the least)
-      const θ0 = para ? [s.c, P0[0], P0[1], 0, 0, 0] : [κE, 0, 0, 0];
-      const h = para ? [1e-6 / (H * H), 1e-6, 1e-6, 1e-7, 1e-7 / H, 1e-7 / H] : [1e-6 / (H * H), 1e-7, 1e-7 / H, 1e-7 / H];
+      // then on the grid reported on (so its RMS there is the least). An off-axis conic from the paraboloid that fits best.
+      let θ0 = para ? [s.c, P0[0], P0[1], 0, 0, 0] : [κE, 0, 0, 0];
+      let h = para
+        ? [1e-6 / (H * H), 1e-6, 1e-6, 1e-7, 1e-7 / H, 1e-7 / H]
+        : [1e-6 / (H * H), 1e-7, 1e-7 / H, 1e-7 / H];
+      if (oap) {
+        const res0 = F => t => F.map(p => offConic(p, pose(t))).map(v => (isFinite(v) ? v : 1e3));
+        θ0 = [...levmar(res0(samples(Math.min(n, 25))), θ0, h), -1];
+        h = [...h, 1e-4];
+      }
       const res = F => t => F.map(p => offConic(p, pose(t))).map(v => (isFinite(v) ? v : 1e3));
       const θ = levmar(res(samples(n)), levmar(res(samples(Math.min(n, 25))), θ0, h), h, 8);
       R = pose(θ);
       fit.R = θ[0] ? 1 / θ[0] : Infinity;
+      if (oap) fit.k = θ[6];
       if (para) {
         const v = add(P0, R.O, -1);
         fit.oad = Math.hypot(dot(v, R.X), dot(v, R.Y));
@@ -1063,7 +1105,7 @@
         fit.centre = [dot(d, X0), dot(d, Y0)];
       }
     }
-    const depAt = p => offConic(p, R);
+    const depAt = R ? p => offConic(p, R) : p => Optics.ffAt(s, p[0], p[1])[0];
     const u = grid(n).map(a => a * hx);
     const v = grid(n).map(b => b * hy);
     const sagG = v.map(y => u.map(x => (inside(x, y) ? pt(x, y)[2] - P0[2] : NaN)));
@@ -1076,7 +1118,10 @@
       for (let i = 1; i < n - 1; i++) {
         const [a, b, c, d] = [depG[j][i - 1], depG[j][i + 1], depG[j - 1][i], depG[j + 1][i]];
         if ([a, b, c, d].every(Number.isFinite))
-          slope = Math.max(slope, Math.hypot((b - a) / (u[i + 1] - u[i - 1]), (d - c) / (v[j + 1] - v[j - 1])));
+          slope = Math.max(
+            slope,
+            Math.hypot((b - a) / (u[i + 1] - u[i - 1]), (d - c) / (v[j + 1] - v[j - 1])),
+          );
       }
     const cut = (m, along) => {
       const t = grid(m).map(a => a * (along ? hy : hx));

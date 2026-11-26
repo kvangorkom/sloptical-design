@@ -469,7 +469,9 @@ $('pyDir').onchange = async e => {
 function extDialog() {
   renderExtList();
   $('extStatus').textContent = '';
-  $('extScan').hidden = !/^https?:/.test(location.protocol) || !!Object.keys(bundled).length;
+  // (no folder to scan in the hosted build: its extensions are bundled into the page, as main.js reads them)
+  $('extScan').hidden =
+    !/^https?:/.test(location.protocol) || !!document.querySelector('script[type="text/x-python"][data-ext]');
   $('extDlg').showModal();
   if (!$('extScan').hidden) $('extScan').click();
 }

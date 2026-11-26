@@ -75,7 +75,14 @@
             title="This design as one HTML file anyone can open and look through (hover the optics, pin popups: WFE, fringes, spots) but not change; it opens as the view is now, with its docked popups"
           >
             Export read-only page (.html)</button
-          ><button role="menuitem" data-f="zmx">Export Zemax (.zmx)</button>
+          ><button role="menuitem" data-f="zmx">Export Zemax (.zmx)</button
+          ><button
+            role="menuitem"
+            data-f="zmxedit"
+            title="The .zmx this design was imported from, with only what you changed written into it: its surfaces, coordinate breaks, solves, pickups and multi-configuration editor kept, so the file's designer can compare the two"
+          >
+            Export Zemax into the original (.zmx)…</button
+          >
           <button role="menuitem" data-f="batoid">Export batoid (.py)</button
           ><button role="menuitem" data-f="optiland">Export optiland (.py)</button
           ><span id="xMenu" style="display: contents"></span>
@@ -97,7 +104,13 @@
         id="zmxFile"
         accept=".zmx,.ZMX"
         hidden
-      /><input type="file" id="agfFile" accept=".agf,.AGF" multiple hidden /><input
+      /><input type="file" id="zmxOrig" accept=".zmx,.ZMX" hidden /><input
+        type="file"
+        id="agfFile"
+        accept=".agf,.AGF"
+        multiple
+        hidden
+      /><input
         type="file"
         id="pyFile"
         accept=".py,text/x-python"
@@ -761,6 +774,14 @@
       </form>
     </dialog>
 
+    <dialog id="zedDlg" aria-labelledby="zedH">
+      <form method="dialog">
+        <h2 id="zedH">Exported into the original</h2>
+        <div id="zedBody" style="max-width: 560px; max-height: 60vh; overflow: auto"></div>
+        <menu><button value="ok" class="primary">OK</button></menu>
+      </form>
+    </dialog>
+
     <dialog id="closeDlg" aria-labelledby="closeH">
       <form method="dialog">
         <h2 id="closeH">Close this design?</h2>
@@ -796,6 +817,7 @@
     <script src="src/engine/zemax.js"></script>
     <script src="src/engine/python.js"></script>
     <script src="src/engine/configs.js"></script>
+    <script src="src/engine/zmxedit.js"></script>
     <script src="src/engine/shapes.js"></script>
     <script src="src/app/view3d.js"></script>
     <script src="src/app/pdf.js"></script>

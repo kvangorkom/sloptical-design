@@ -24,6 +24,7 @@ $('fileMenu').onclick = e => {
     rolink: copyViewerLink,
     watch: toggleWatch,
     zmx: exportZmx,
+    zmxedit: exportZmxEdit,
     batoid: () => exportPy('batoid'),
     optiland: () => exportPy('optiland'),
     zin: () => $('zmxFile').click(),

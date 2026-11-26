@@ -35,7 +35,10 @@ describe('surface sag and departure', () => {
       near(cut.dep[64], 0, 1e-15, 'vertex');
     }
     // between them the paraboloid lies ahead of that sphere (its r⁴ term steepens it toward the edge)
-    assert.ok(m.cuts.y.dep.slice(1, 64).every(v => v > 0), 'one-signed between vertex and edge');
+    assert.ok(
+      m.cuts.y.dep.slice(1, 64).every(v => v > 0),
+      'one-signed between vertex and edge',
+    );
   });
 
   test('the best fits are best: the best-fit sphere beats the sphere through the rim, a paraboloid beats its base', () => {
@@ -47,7 +50,10 @@ describe('surface sag and departure', () => {
       const at = ref => O.sagMap(s, { ap: o.ap, ref });
       assert.ok(at('bfs').rms <= at('edge').rms + 1e-12, 'sphere');
       if (o.k === -1) assert.ok(at('para').rms <= at('base').rms + 1e-12, 'paraboloid');
-      assert.ok(at('para').rms <= at('bfs').rms + 1e-12, 'a near-paraboloid: closer to a paraboloid than a sphere');
+      assert.ok(
+        at('para').rms <= at('bfs').rms + 1e-12,
+        'a near-paraboloid: closer to a paraboloid than a sphere',
+      );
     }
   });
 
@@ -96,7 +102,33 @@ describe('surface sag and departure', () => {
     const m = O.sagMap(s, { ap: 15, ref: 'base' });
     m.cuts.y.dep.forEach(v => near(v, 0, 1e-12, 'along y: the y–z curve is the base'));
     const x = m.cuts.x.t.at(-1);
-    near(m.cuts.x.dep.at(-1), -(x * x) / 2 / 520 + (x * x) / 2 / 500, 2e-6, 'along x: the difference in curvature');
+    near(
+      m.cuts.x.dep.at(-1),
+      -(x * x) / 2 / 520 + (x * x) / 2 / 500,
+      2e-6,
+      'along x: the difference in curvature',
+    );
+  });
+
+  test('an off-axis ellipsoid: its best-fit off-axis conic (oap) is itself, k too; a paraboloid can’t be', () => {
+    const s = one({ R: -400, k: -0.5, d: 60, ap: 15 });
+    const m = O.sagMap(s, { ap: 15, ref: 'oap' });
+    near(m.fit.R, -400, 1e-6, 'R');
+    near(m.fit.k, -0.5, 1e-6, 'k');
+    near(m.fit.oad, 60, 1e-4, 'off-axis distance');
+    assert.ok(m.pv < 1e-10, `departure ${m.pv}`);
+    assert.ok(O.sagMap(s, { ap: 15, ref: 'para' }).pv > 1e-5, 'a paraboloid leaves some');
+  });
+
+  test('a freeform: “ff” maps its own sag; the best-fit off-axis conic takes some of it (the part like a conic)', () => {
+    const ff = { type: 'xy', norm: 15, c: { '2,1': 0.002, '0,3': -0.001 } };
+    const s = one({ R: -400, k: -1, d: 60, ap: 15, ff });
+    const own = O.sagMap(s, { ap: 15, ref: 'ff' });
+    const { t, dep } = own.cuts.y;
+    t.forEach((y, k) => near(dep[k], -0.001 * (y / 15) ** 3, 1e-12, `its sag at ${y}`));
+    near(own.pv, 0.002, 1e-12, 'PV: ±0.001 at the rim along y');
+    const oap = O.sagMap(s, { ap: 15, ref: 'oap' });
+    assert.ok(oap.pv < own.pv && oap.pv > 1e-4, `oap ${oap.pv}`);
   });
 
   test('the grid: inside the aperture only (round or rectangular), about its centre; null where it can’t apply', () => {
@@ -112,6 +144,10 @@ describe('surface sag and departure', () => {
     const off = O.sagMap(s, { ap: 4, at: [0, 5], ref: 'bfs', n: 21 });
     near(off.sag[20][10], O.sagXY(s, 0, 59) - O.sagXY(s, 0, 55), 1e-12, 'about its own centre');
     assert.equal(O.sagMap(s, { ap: 0 }), null);
-    assert.equal(O.sagMap(one({ R: 100, d: 30, oa: 'angle', ap: 5 }), { ap: 5 }), null, 'a segment by its normal angle');
+    assert.equal(
+      O.sagMap(one({ R: 100, d: 30, oa: 'angle', ap: 5 }), { ap: 5 }),
+      null,
+      'a segment by its normal angle',
+    );
   });
 });

@@ -1,6 +1,7 @@
 // shapes.js — 3D envelope shapes: rough boxes and cylinders standing for mechanical volumes (an instrument head, a test
 // fixture) beside the optics, for a sense of size and placement. Scripts write them into sys.shapes, next to the flat
-// rectangles, circles and lines sketched by hand on the layout (src/app/shapes.js); they aren't edited on the canvas.
+// rectangles, circles and lines sketched by hand on the layout (src/app/shapes.js); on the canvas they are picked and moved
+// (p, in their frame) and typed in the shape bar, without handles.
 //
 //   { type: 'box', size: [x, y, z] }            a box, centred on its origin
 //   { type: 'cylinder', d, L }                  a cylinder of diameter d and length L along its z, centred on its origin
@@ -242,4 +243,4 @@
     hull2,
   });
   if (typeof module === 'object') module.exports = Optics;
-})(typeof module === 'object' ? require('./configs.js') : globalThis.Optics);
+})(typeof module === 'object' ? require('./zmxedit.js') : globalThis.Optics);

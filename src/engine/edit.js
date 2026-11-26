@@ -3,8 +3,23 @@
 (function engineEdit(Optics) {
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(engineEdit)); // (extensions' worker rebuilds the engine from these)
   ('use strict');
-  const { add, dot, euler, rot, turn, unit, angleAt, atAngle, sag, asphA, build, lstsq, unvary, fromRide, toRide } =
-    Optics;
+  const {
+    add,
+    dot,
+    euler,
+    rot,
+    turn,
+    unit,
+    angleAt,
+    atAngle,
+    sag,
+    asphA,
+    build,
+    lstsq,
+    unvary,
+    fromRide,
+    toRide,
+  } = Optics;
   /** Row ri's riding image pin (an image that moves with the mirror), or null. */
   const ridePin = (rows, ri) => [rows[ri]?.lock?.f1, rows[ri]?.lock?.f2].find(t => t?.ride) ?? null;
   /** After an edit that moved surface s by `move` (a function of world points), carry its riding image along: it goes
@@ -199,7 +214,7 @@
     const now = r.oa === 'angle' ? 'angle' : 'height';
     if (now === mode) return true;
     if (mode === 'angle') {
-      if (asphA(r.asph) || typeof r.Rx === 'number') return false;
+      if (asphA(r.asph) || typeof r.Rx === 'number' || Optics.hasFF(r)) return false;
       const th = angleAt(c, r.k, r.d, sag(c, r.k, r.d * r.d));
       if (!c || !isFinite(th)) return false;
       r.d = th;
@@ -210,7 +225,7 @@
     if (Math.abs(r.d) >= 90 || !isFinite(y)) return false;
     r.d = y;
     delete r.oa;
-    for (const k of ['asph', 'asphVary', 'Rx', 'RxVary']) delete r[k];
+    for (const k of ['asph', 'asphVary', 'Rx', 'RxVary', 'ff', 'ffVary']) delete r[k];
     return true;
   }
 
