@@ -13,7 +13,24 @@ const CONE_STYLES = {
   exclusion: ['Exclusion', 50],
   solid: ['Solid: first field on top, no mixing', 40],
 };
-const OPT0 = { cone: 'screen', coneOp: 60, cone2d: false, autoHide: true }; // autoHide: the surface table (panel.js)
+const OPT0 = {
+  cone: 'screen',
+  coneOp: 60,
+  cone2d: false,
+  autoHide: true,
+  uLat: 'auto',
+  uSurf: 'waves',
+  uSpot: 'lat',
+  spotXY: false,
+}; // autoHide: the surface table (panel.js); u…: the readouts' units (units.js); spotXY: spot sizes as x × y
+const UNITS = {
+  oULat: ['uLat', { auto: 'Auto: mm, or µm below 0.1 mm', mm: 'mm', um: 'µm', m: 'm' }],
+  oUSurf: ['uSurf', { waves: 'waves (of each wavelength)', mm: 'mm', um: 'µm', m: 'm' }],
+  oUSpot: [
+    'uSpot',
+    { lat: 'Lateral (as above)', deg: 'degrees', arcmin: 'arcminutes', arcsec: 'arcseconds', rad: 'radians' },
+  ],
+};
 let opts = (() => {
   try {
     return { ...OPT0, ...JSON.parse(pref('optic_opts') || '{}') };
@@ -39,6 +56,8 @@ function setOpts(o) {
   cone.key = null;
   autoHide();
   draw();
+  if (!$('watch').hidden) renderWatch(); // (the readouts, in the units chosen)
+  pops().forEach(p => p.tgt && renderPop(p));
 }
 function optionsDialog() {
   const d = $('optDlg');
@@ -48,6 +67,11 @@ function optionsDialog() {
     $('oConeOpV').textContent = opts.coneOp + ' %';
     $('oCone2d').checked = opts.cone2d;
     $('oAutoHide').checked = opts.autoHide;
+    for (const [id, [k]] of Object.entries(UNITS)) $(id).value = opts[k];
+    $('oSpotXY').checked = opts.spotXY;
+    $('oVers').checked = keepVersions();
+    $('oVmax').value = maxVersions();
+    $('oVmax').disabled = !keepVersions();
     $('oConeNote').textContent =
       opts.cone === 'screen'
         ? 'Overlapping fields lighten like light: blue and orange give pink, all three tend to white.'
@@ -68,7 +92,21 @@ function optionsDialog() {
   $('oConeOp').oninput = e => set({ coneOp: +e.target.value });
   $('oCone2d').onchange = e => set({ cone2d: e.target.checked });
   $('oAutoHide').onchange = e => set({ autoHide: e.target.checked });
-  $('oReset').onclick = () => set({ ...OPT0 });
+  for (const [id, [k, L]] of Object.entries(UNITS)) {
+    $(id).innerHTML = Object.entries(L)
+      .map(([v, t]) => `<option value="${v}">${t}</option>`)
+      .join('');
+    $(id).onchange = e => set({ [k]: e.target.value });
+  }
+  $('oSpotXY').onchange = e => set({ spotXY: e.target.checked });
+  // saved versions (files.js): settings of their own, not view options
+  $('oVers').onchange = e => (pref('optic_versions', e.target.checked ? 'on' : 'off'), sync());
+  $('oVmax').onchange = e => (pref('optic_vmax', String(Math.max(1, Math.round(+e.target.value) || 200))), sync());
+  $('oReset').onclick = () => {
+    pref('optic_versions', 'on');
+    pref('optic_vmax', '200');
+    set({ ...OPT0 });
+  };
   sync();
   d.showModal();
 }

@@ -1,17 +1,36 @@
 // traced.js — what the drawing and popups derive from the traced layout: cone fans, cached per-layout rays, 3D slices,
 // images of planes and angles of incidence.
 
-/** Each field's cone: per ray of a dense meridional fan, its drawn points if it reaches the last surface (else null). */
+/** Where a ray lost at surface i (its state r just before it) is stopped: its meeting with that surface, the aperture set
+ *  aside (null when it doesn't meet it at all). The drawing ends a lost ray there, so the light reaches the edge that clips it
+ *  and stops, instead of the ray vanishing from the whole beam (or stopping short at the surface before). */
+const clipAt = (St, r, i) =>
+  i < St.length && r ? (Optics.hit({ ...St[i], ap: 0, apX: 0 }, r)?.p ?? null) : null;
+/** A traced ray's states [start, after S0, …], marked with where it is stopped if it is lost (rs.clip; see clipAt). */
+const clipped = (St, rs) => {
+  const c = rs.length <= St.length ? clipAt(St, rs.at(-1), rs.length - 1) : null;
+  if (c) rs.clip = c;
+  return rs;
+};
+/** A cone ray from pupil point (x, y), field f: its drawn points [...src, start, S0, …], as far as it gets (to where it is
+ *  stopped, if it is lost: then marked lost). Each stretch of a cone is drawn of the rays that reach its end. */
+const coneRay = (x, y, f) => {
+  const r = Optics.trace(S, x, y, f);
+  const s0 = Optics.start(x, y, f, S.beam);
+  const P = [...src(f), s0.p, ...r.map(q => q.p)];
+  if (r.length < S.length) {
+    const c = clipAt(S, r.at(-1) ?? s0, r.length);
+    if (c) P.push(c);
+    P.lost = true;
+  }
+  return P;
+};
+/** Each field's cone: per ray of a dense meridional fan, its drawn points (see coneRay). */
 const cones = () =>
-  sys.fields.map(f =>
-    Optics.fan(sys.rows[0].ap, Math.max(sys.rays, 61)).map(([x, y]) => {
-      const r = Optics.trace(S, x, y, f);
-      return r.length === S.length ? [...src(f), Optics.start(x, y, f, S.beam).p, ...r.map(q => q.p)] : null;
-    }),
-  );
+  sys.fields.map(f => Optics.fan(sys.rows[0].ap, Math.max(sys.rays, 61)).map(([x, y]) => coneRay(x, y, f)));
 
 /** 3D views (cached per layout): each field's fan across the meridian (in pupil x), drawn with the meridional fan; a ring
- *  of rays round the pupil's edge (and rings inside it) for the cones (as cones(): per ray its drawn points, or null if it doesn't reach the end);
+ *  of rays round the pupil's edge (and rings inside it) for the cones (as cones(): per ray its drawn points, as far as it gets);
  *  each surface's rim; and its slice across the view (the section through its axis facing the viewer, or across the
  *  middle when looking down its axis), which is what is drawn of it instead of its meridional profile. */
 const perLayout = f => {
@@ -23,10 +42,9 @@ const perLayout = f => {
 };
 const fanX = perLayout(() =>
   sys.fields.map(f =>
-    Optics.fan(sys.rows[0].ap, sys.rays).map(([, y]) => [
-      Optics.start(y, 0, f, S.beam),
-      ...Optics.trace(S, y, 0, f),
-    ]),
+    Optics.fan(sys.rows[0].ap, sys.rays).map(([, y]) =>
+      clipped(S, [Optics.start(y, 0, f, S.beam), ...Optics.trace(S, y, 0, f)]),
+    ),
   ),
 );
 const ringC = perLayout(() => {
@@ -45,15 +63,10 @@ const ringC = perLayout(() => {
       ]),
     ),
   ]; // (inner rings too: what a clear aperture lets through)
-  return sys.fields.map(f =>
-    P.map(([x, y]) => {
-      const r = Optics.trace(S, x, y, f);
-      return r.length === S.length ? [...src(f), Optics.start(x, y, f, S.beam).p, ...r.map(q => q.p)] : null;
-    }),
-  );
+  return sys.fields.map(f => P.map(([x, y]) => coneRay(x, y, f)));
 });
 const rim3 = s => (s.rim3 ??= Optics.rim(s, s.y0, s.y1));
-/** The rays of field j's cone that can outline stretch k (rays: its drawn rays, nulls for lost ones): those on the hull of the
+/** The rays of field j's cone that can outline stretch k (rays: its drawn rays, each as far as it gets): those on the hull of the
  *  beam's cross-section, seen down the beam, at any station. Found once per layout; drawing then hulls only these (a few dozen
  *  instead of every ray), whatever the view, since a view maps each (near-planar) cross-section's hull onto the drawn one. */
 const edgeRaysOf = perLayout(() => new Map());
@@ -61,7 +74,7 @@ function edgeRays(j, k, rays) {
   const memo = edgeRaysOf();
   const key = j + '|' + k;
   if (memo.has(key)) return memo.get(key);
-  const R = rays.map((r, n) => r && [r[k - 1], r[k], n]).filter(Boolean);
+  const R = rays.map((r, n) => r?.length > k && [r[k - 1], r[k], n]).filter(Boolean); // (the rays that reach its end)
   const use = new Set();
   if (R.length) {
     const u = R.reduce((a, [p, q]) => a.map((v, m) => v + q[m] - p[m]), [0, 0, 0]);

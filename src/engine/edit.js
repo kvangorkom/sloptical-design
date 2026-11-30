@@ -3,8 +3,23 @@
 (function engineEdit(Optics) {
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(engineEdit)); // (extensions' worker rebuilds the engine from these)
   ('use strict');
-  const { add, dot, euler, rot, turn, unit, angleAt, atAngle, sag, build, lstsq, unvary, fromRide, toRide } =
-    Optics;
+  const {
+    add,
+    dot,
+    euler,
+    rot,
+    turn,
+    unit,
+    angleAt,
+    atAngle,
+    sag,
+    asphA,
+    build,
+    lstsq,
+    unvary,
+    fromRide,
+    toRide,
+  } = Optics;
   /** Row ri's riding image pin (an image that moves with the mirror), or null. */
   const ridePin = (rows, ri) => [rows[ri]?.lock?.f1, rows[ri]?.lock?.f2].find(t => t?.ride) ?? null;
   /** After an edit that moved surface s by `move` (a function of world points), carry its riding image along: it goes
@@ -188,13 +203,18 @@
 
   /** Give row ri's off-axis position as a height ('height', mm: the default) or as the parent's normal angle there ('angle',
    *  deg; see atAngle), keeping the geometry. Past an ellipsoid's equator (|angle| ≥ 90°) there is no height for it, and a flat
-   *  has no angle: then nothing changes and it returns false. */
+   *  has no angle: then nothing changes and it returns false. Nor does a surface with asphere terms or a toroid's Rx take an
+   *  angle: a segment placed by angle is a pure conic (build ignores both), so they would vanish, and come back with a height.
+   *  A row given by angle that has them anyway (made so before that was refused) drops them as it takes a height: they never
+   *  shaped it, and kept they would reshape it now. With configurations, writeBack converts the others' (configs.js
+   *  offAxisOthers). */
   function offAxisAs(rows, ri, mode) {
     const r = rows[ri];
     const c = r.R ? 1 / r.R : 0;
     const now = r.oa === 'angle' ? 'angle' : 'height';
     if (now === mode) return true;
     if (mode === 'angle') {
+      if (asphA(r.asph) || typeof r.Rx === 'number' || Optics.hasFF(r)) return false;
       const th = angleAt(c, r.k, r.d, sag(c, r.k, r.d * r.d));
       if (!c || !isFinite(th)) return false;
       r.d = th;
@@ -205,6 +225,7 @@
     if (Math.abs(r.d) >= 90 || !isFinite(y)) return false;
     r.d = y;
     delete r.oa;
+    for (const k of ['asph', 'asphVary', 'Rx', 'RxVary', 'ff', 'ffVary']) delete r[k];
     return true;
   }
 
@@ -235,6 +256,216 @@
     return R;
   }
 
-  Object.assign(Optics, { moveOptic, placeVertex, rows3, turnOptic, offAxisAs, heldD, tiltOptic });
+  /** Row indices of a row's references (lock targets, a held point's space, pivots) through f: f(at) is the new value,
+   *  null drops the reference. Mutates and returns the row. (Configurations map them to '@' + id and back with it.) */
+  function mapRefs(row, f) {
+    for (const k of ['f1', 'f2']) {
+      const t = row.lock?.[k];
+      if (t && t.at !== undefined) {
+        const v = f(t.at);
+        if (v === null) delete row.lock[k];
+        else t.at = v;
+      }
+      if (t && t.space !== undefined) {
+        // a held point's space (after surface `space`): by its row, like a target
+        const v = f(Number.isInteger(t.space) ? t.space + 1 : t.space);
+        if (v === null) delete t.space;
+        else t.space = Number.isInteger(v) ? v - 1 : v;
+      }
+    }
+    if (row.pivot && row.pivot.at !== undefined && row.pivot.at !== 'coc') {
+      const v = f(row.pivot.at);
+      if (v === null) delete row.pivot;
+      else row.pivot.at = v;
+    }
+    return row;
+  }
+
+  /** The index of the light after each row (a mirror keeps it; an ideal lens without one too). */
+  const indices = rows => {
+    let n = 1;
+    return rows.map(
+      (r, i) => (n = r.type === 'mirror' && i ? n : r.type === 'paraxial' && !r.n ? n : (r.n ?? 1)),
+    );
+  };
+
+  /** Move rows `sel` (indices ≥ 1, any set) to the gap after row `after`, as one block: rows apart are gathered in order,
+   *  each keeping its axial offset from the first (sums of t). Where they leave, the gaps close as a delete closes them
+   *  (the distance joins the row before), so the optics after stay put along the axis. In the gap they go to (T, after
+   *  row `after`) the block, of length L, is centred: (T − L)/2 either side when it fits, else T/2 either side (what
+   *  follows is pushed on by the block). After the last row it keeps the gap it had before it. Distances are taken along
+   *  the light (t after an odd number of mirrors is negative), so a lens taken past a fold turns with it. References follow their
+   *  rows; a solve or lock variation on a gap that was split or merged is dropped. `after` in the selection: the row
+   *  before it that isn't. Leaves `rows` unchanged; returns { rows, map (old index → new), note } — note when the
+   *  block leaves the light in another index than it finds it (there or where it was). */
+  function moveRows(rows, sel, after) {
+    const N = rows.length;
+    const S = new Set([...sel].filter(i => Number.isInteger(i) && i >= 1 && i < N));
+    while (S.has(after)) after--;
+    const ids = [...S].sort((a, b) => a - b);
+    const rest = rows.map((_, i) => i).filter(i => !S.has(i));
+    const at = rest.indexOf(after);
+    const order = [...rest.slice(0, at + 1), ...ids, ...rest.slice(at + 1)];
+    const map = [];
+    order.forEach((o, i) => (map[o] = i));
+    if (!ids.length || at < 0 || order.every((o, i) => o === i))
+      return { rows: structuredClone(rows), map: rows.map((_, i) => i), note: '' };
+    // positions along the light: each t runs along the axis ray as it leaves its row, after a mirror as before it, so a
+    // block keeps its own distances wherever it goes (its surfaces are posed relative to the light arriving, as well)
+    const u = rows.map(r => r.t ?? 0);
+    const z = [0];
+    for (let i = 1; i < N; i++) z[i] = z[i - 1] + u[i - 1]; // positions along the light
+    const zEnd = z[N - 1] + u[N - 1];
+    const R = order.map(o =>
+      mapRefs(structuredClone(rows[o]), v => (Number.isInteger(v) ? (map[v] ?? null) : v)),
+    );
+    // the rows left: each up to the next one left (the closed gaps)
+    rest.forEach((o, k) => (R[map[o]].t = (k + 1 < rest.length ? z[rest[k + 1]] : zEnd) - z[o]));
+    // the block, inside
+    ids.forEach((o, k) => k + 1 < ids.length && (R[map[o]].t = z[ids[k + 1]] - z[o]));
+    const L = z[ids.at(-1)] - z[ids[0]];
+    const a = R[map[after]];
+    const last = R[map[ids.at(-1)]];
+    if (at === rest.length - 1) {
+      last.t = a.t; // at the end: the block takes the last row's distance out, and the gap it had before it
+      a.t = u[ids[0] - 1];
+    } else {
+      const T = a.t;
+      const fits = T === 0 ? L === 0 : Math.sign(T) === Math.sign(L || T) && Math.abs(T) >= Math.abs(L);
+      a.t = last.t = fits ? (T - L) / 2 : T / 2;
+    }
+    R.forEach(r => (r.t += 0)); // (+0: not −0)
+    // gaps split or merged: their solves and lock variations go (a solve would move what was just placed)
+    R.forEach((r, i) => {
+      if ((order[i + 1] ?? N) === order[i] + 1) return;
+      if (r.solve) delete r.solve.t;
+      unvary(R, i, 't');
+    });
+    const n0 = indices(rows);
+    const n1 = indices(R);
+    const fmt = n => +n.toFixed(4);
+    const found = [n0[ids[0] - 1], n1[map[ids[0]] - 1]];
+    const left = [n0[ids.at(-1)], n1[map[ids.at(-1)]]];
+    const note =
+      found[1] !== left[1]
+        ? `the light leaves them in n = ${fmt(left[1])}, not the ${fmt(found[1])} they now sit in`
+        : found[0] !== left[0]
+          ? `where they were, the light is now in n = ${fmt(found[0])}, not ${fmt(left[0])}`
+          : '';
+    return { rows: R, map, note };
+  }
+
+  /** Two lists matched by their keys kA, kB: the longest common subsequence, and what lies between two matches paired by
+   *  position. → [[i, j]] in order of both (i or j −1: only in B, only in A). */
+  function alignKeys(kA, kB) {
+    const [m, n] = [kA.length, kB.length];
+    const L = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = m - 1; i >= 0; i--)
+      for (let j = n - 1; j >= 0; j--)
+        L[i][j] = kA[i] === kB[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    const pairs = [];
+    let [i, j] = [0, 0];
+    const gap = (i1, j1) => {
+      for (; i < i1 || j < j1; i++, j++) pairs.push([i < i1 ? i : -1, j < j1 ? j : -1]);
+      [i, j] = [i1, j1];
+    };
+    for (let p = 0, q = 0; p < m && q < n; )
+      if (kA[p] === kB[q]) {
+        gap(p, q);
+        pairs.push([p++, q++]);
+        [i, j] = [p, q];
+      } else if (L[p + 1][q] >= L[p][q + 1]) p++;
+      else q++;
+    gap(m, n);
+    return pairs;
+  }
+
+  /** What changed from design a (saved) to b (now), for a reader: [{ where, key, was, now }] in table order (design
+   *  settings, then rows, then configurations). Rows are matched by id when every row has one (a move is noted), else
+   *  by name and type in order (the longest common run), rows left over in the same gap paired by position; a row only in
+   *  a is { key: null, was: 'removed' }, only in b { now: 'added' }. With configurations, the pool and each
+   *  configuration's own values (`set`) are compared, not sys.rows (the active one, made from them) nor what solves and
+   *  fixed hardware work out (`solved`, `placed`). Nested values are compared key by key (key 'ff.c.2,0'), arrays of
+   *  objects with ids by id, other arrays whole. Values are as stored (undefined: not there). */
+  function designDiff(a, b) {
+    const out = [];
+    const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+    const plain = v => v && typeof v === 'object' && !Array.isArray(v);
+    const ided = v => Array.isArray(v) && v.length && v.every(e => plain(e) && e.id != null);
+    const walk = (x, y, where, key, skip = []) => {
+      if (same(x, y)) return;
+      if (plain(x) && plain(y))
+        for (const k of new Set([...Object.keys(x), ...Object.keys(y)]))
+          !skip.includes(k) && walk(x[k], y[k], where, !key ? k : key.endsWith(':') ? key + ' ' + k : key + '.' + k);
+      else if (ided(x) && ided(y))
+        for (const id of new Set([...x.map(e => e.id), ...y.map(e => e.id)])) {
+          const [p, q] = [x.find(e => e.id === id), y.find(e => e.id === id)];
+          const w = `${key} ${(q ?? p).name ?? id}`;
+          if (!p || !q) out.push({ where, key: w, ...(p ? { was: 'removed' } : { now: 'added' }) });
+          else walk(p, q, where, w);
+        }
+      else out.push({ where, key, was: x, now: y });
+    };
+    const rows = (A = [], B = [], label) => {
+      const byId = A.length && B.length && [...A, ...B].every(r => r.id != null);
+      const kA = A.map(r => (byId ? r.id : `${r.name ?? ''}|${r.type ?? 'refract'}`));
+      const kB = B.map(r => (byId ? r.id : `${r.name ?? ''}|${r.type ?? 'refract'}`));
+      const pairs = [];
+      if (byId) {
+        B.forEach((r, j) => pairs.push([kA.indexOf(kB[j]), j]));
+        A.forEach((r, i) => !kB.includes(kA[i]) && pairs.push([i, -1]));
+      } else pairs.push(...alignKeys(kA, kB));
+      for (const [i, j] of pairs) {
+        const r = j >= 0 ? B[j] : A[i];
+        const where = `${label} ${j >= 0 ? j : i}${r.name ? ' · ' + r.name : ''}`;
+        if (i < 0) out.push({ where, key: null, was: undefined, now: 'added' });
+        else if (j < 0) out.push({ where: `${label} ${i}${r.name ? ' · ' + r.name : ''}`, key: null, was: 'removed' });
+        else {
+          if (byId && i !== j) out.push({ where, key: '#', was: i, now: j });
+          walk(A[i], B[j], where, '');
+        }
+      }
+    };
+    const C = [a.configs, b.configs];
+    walk(a, b, 'Design', '', ['rows', 'configs']);
+    if (!C[0] && !C[1]) return rows(a.rows, b.rows, 'Row'), out;
+    if (!C[0] || !C[1])
+      out.push({ where: 'Configurations', key: null, ...(C[0] ? { was: 'removed' } : { now: 'added' }) });
+    const [pa, pb] = [C[0]?.rows ?? a.rows, C[1]?.rows ?? b.rows];
+    rows(pa, pb, 'Row');
+    const [la, lb] = [C[0]?.list ?? [], C[1]?.list ?? []];
+    walk(C[0] ?? {}, C[1] ?? {}, 'Configurations', '', ['rows', 'list']);
+    const rowName = id => {
+      const j = pb.findIndex(r => r.id === id);
+      const r = pb[j] ?? pa.find(r => r.id === id);
+      return `Row ${j >= 0 ? j : id}${r?.name ? ' · ' + r.name : ''}`;
+    };
+    for (const id of new Set([...la.map(c => c.id), ...lb.map(c => c.id)])) {
+      const [p, q] = [la.find(c => c.id === id), lb.find(c => c.id === id)];
+      const where = `Configuration ${(q ?? p).name ?? id}`;
+      if (!p || !q) out.push({ where, key: null, ...(p ? { was: 'removed' } : { now: 'added' }) });
+      else {
+        walk(p, q, where, '', ['solved', 'placed', 'set']);
+        // its own values, by row: 'Row 3 · M2: tilt'
+        for (const r of new Set([...Object.keys(p.set ?? {}), ...Object.keys(q.set ?? {})]))
+          walk(p.set?.[r], q.set?.[r], where, rowName(r) + ':');
+      }
+    }
+    return out;
+  }
+
+  Object.assign(Optics, {
+    alignKeys,
+    designDiff,
+    moveOptic,
+    placeVertex,
+    rows3,
+    turnOptic,
+    offAxisAs,
+    heldD,
+    tiltOptic,
+    mapRefs,
+    moveRows,
+  });
   if (typeof module === 'object') module.exports = Optics;
 })(typeof module === 'object' ? require('./solves.js') : globalThis.Optics);

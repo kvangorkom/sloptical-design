@@ -18,9 +18,20 @@
 //     can reach. Such a segment is described from its own tangent plane rather than the parent's (see segPoint).
 //   • Sag z = c r² / (1 + √(1 − (1+k) c² r²)), c = 1/R (R=0 ⇒ flat). R>0 puts the centre of curvature
 //     downstream of the incoming light (Zemax convention while light travels +z).
+//   • `asph` { p: Ap } adds A1 r + A2 r² + A3 r³ + … to the sag (an extended asphere, odd and even powers, about the
+//     parent's axis; not with oa 'angle'); an array [A4, A6, …] (as first saved) is the even terms from r⁴.
+//     Rays then meet it by Newton's method from the conic's root. Foci, locks and Stigmatic act on the conic alone.
+//   • `Rx` makes it a toroid, as Zemax's Toroidal surface: R, k and asph (in y alone) are the y–z curve, swept about an
+//     axis parallel to the surface's y at Rx from the vertex (its radius of rotation, the curvature across, in x;
+//     0: none, a cylinder along x). Met the same way; R alone acts in the solves, as on any surface.
+//   • `ff` adds a freeform: a polynomial in the parent-vertex x and y (XY monomials, or Zernike Standard terms), about its
+//     centre `at` (default [0, d], the segment's centre) over its normalisation radius `norm`, turned by `rot` (see conic.js,
+//     ffBuild). Not with oa 'angle', nor on a paraxial lens. Met as an asphere is (a ray whose meeting can't be found is
+//     lost: the surface counts them, `unmet`). Foci, locks and Stigmatic act on the base conic alone.
 //   • `n` is the index after a refracting surface. Mirrors keep the index. `ap` > 0 vignettes rays: a round aperture of
 //     that radius about the segment centre, or with `apX` > 0 a rectangular one, half-widths apX along the surface's x
-//     and ap along its y.
+//     and ap along its y. `apAt` [x, y] moves its centre off the segment centre (in a ray's loc on it: hardware met off its
+//     centre, as fixed hardware places it for another configuration's light, or a Zemax aperture decenter).
 //   • A `paraxial` surface is an ideal thin lens of focal length `f` (in air; 0: no power), flat whatever its R: a ray's
 //     slopes across it (its direction tangents, in the surface's frame) change as n′·tan′ = n·tan − h/f (h its height there),
 //     as OpticStudio's Paraxial surface does, so a collimated beam at any angle focuses perfectly on the focal plane. The path
@@ -59,6 +70,11 @@
     atAngle,
     roots,
     sag,
+    sagXY,
+    slopeXY,
+    asphA,
+    ffBuild,
+    ffEval,
   } = Optics;
 
   /** Whether a design uses the third dimension (a tiltY or clock, a grating whose turned grooves send the light out of the
@@ -73,29 +89,141 @@
         [r.lock?.f1, r.lock?.f2].some(t => t?.p?.length === 3),
     );
 
+  /** Where the line P + τD (local) meets asphere, toroid or freeform s, from τ (the conic's root): Newton's method on
+   *  g(τ) = sagXY(x, y) − z; if that fails (a steep freeform: it may wander or cycle), the nearest sign change of g found
+   *  stepping out both ways from τ in growing steps, then bisection and Newton within it. So the meeting is the one nearest
+   *  the conic's. NaN if neither converges (the line misses, or leaves the surface's domain). */
+  function onAsphere(s, P, D, τ0) {
+    const g = τ => sagXY(s, P[0] + D[0] * τ, P[1] + D[1] * τ) - P[2] - D[2] * τ;
+    const dg = τ => {
+      const [zx, zy] = slopeXY(s, P[0] + D[0] * τ, P[1] + D[1] * τ);
+      return zx * D[0] + zy * D[1] - D[2];
+    };
+    const tol = τ => 1e-13 * (1 + Math.abs(τ));
+    let τ = τ0;
+    for (let it = 0; it < 40; it++) {
+      const dτ = g(τ) / dg(τ);
+      if (!isFinite(dτ)) break;
+      τ -= dτ;
+      if (Math.abs(dτ) < tol(τ)) return τ;
+    }
+    if (!s.F) return NaN;
+    // bracket: the nearest sign change of g, stepping out from τ0 (steps from 1 µm, doubling, to 1e4 × the surface's scale)
+    const g0 = g(τ0);
+    if (!isFinite(g0)) return NaN;
+    if (!g0) return τ0;
+    let a = NaN;
+    let b = NaN;
+    for (let h = 1e-3, prev = [τ0, τ0]; h < 1e4 * (1 + s.F.Rn) && isNaN(a); h *= 2) {
+      for (const [k, sg] of [
+        [0, 1],
+        [1, -1],
+      ]) {
+        const t = τ0 + sg * h;
+        const v = g(t);
+        if (isFinite(v) && Math.sign(v) !== Math.sign(g0)) {
+          [a, b] = [prev[k], t];
+          break;
+        }
+        prev[k] = t;
+      }
+    }
+    if (isNaN(a)) return NaN;
+    let ga = g(a);
+    for (let it = 0; it < 200 && Math.abs(b - a) > tol(b); it++) {
+      const m = (a + b) / 2;
+      const gm = g(m);
+      if (Math.sign(gm) === Math.sign(ga)) [a, ga] = [m, gm];
+      else b = m;
+    }
+    τ = (a + b) / 2;
+    for (let it = 0; it < 5; it++) {
+      const dτ = g(τ) / dg(τ);
+      if (!isFinite(dτ) || Math.abs(dτ) > Math.abs(b - a) + tol(τ)) break;
+      τ -= dτ;
+    }
+    return Math.abs(g(τ)) < 1e-9 * (1 + Math.abs(τ)) ? τ : NaN;
+  }
+
+  /** The wave going on into an isotropic medium of index n2 with tangential wave vector t, onward along unit normal m:
+   *  {k, u}, or null past the critical angle. */
+  function isoWave(t, m, n2) {
+    const w = n2 * n2 - dot(t, t);
+    if (w < 0) return null;
+    const k = add(t, m, Math.sqrt(w));
+    return { k, u: k.map(v => v / n2) };
+  }
+  /** The extraordinary wave going on into a uniaxial crystal (axis a, unit; ordinary index no, extraordinary ne) with
+   *  tangential wave vector t, onward along unit normal m. Its wave vector k = t + q m lies on the index ellipsoid
+   *  k⊥²/ne² + k∥²/no² = 1 (k∥ along the axis, k⊥ across it): a wave along the axis sees no, one across it ne, so a
+   *  converging beam's fans see different indices. Of the two roots the one whose energy goes on (the larger q). The ray
+   *  (the energy) runs along the ellipsoid's normal, k⊥/ne² + k∥/no², off the wave normal by the walk-off. {k, u}, or
+   *  null (evanescent). */
+  function eWave(t, m, a, no, ne) {
+    const α = 1 / (ne * ne);
+    const β = 1 / (no * no) - α;
+    const A = dot(t, a);
+    const B = dot(m, a);
+    const qa = α + β * B * B;
+    const qb = β * A * B;
+    const disc = qb * qb - qa * (α * dot(t, t) + β * A * A - 1);
+    if (disc < 0) return null;
+    const k = add(t, m, (-qb + Math.sqrt(disc)) / qa);
+    return {
+      k,
+      u: unit(
+        add(
+          k.map(v => α * v),
+          a,
+          β * dot(k, a),
+        ),
+      ),
+    };
+  }
+
+  /** A point L in surface s's local frame as a ray's loc on it (see hit): x, y about the segment centre. */
+  const locL = (s, L) =>
+    s.seg ? [L[0], (L[1] - s.d) * s.tg[1] + (L[2] - s.zM) * s.tg[2]] : [L[0], L[1] - s.d];
+  /** … and world point p: where it lies on s as a hit there would report it (a point off the surface: the same reckoning,
+   *  from its local coordinates). So another configuration's light can be placed on this one's surface. */
+  const locOn = (s, p) => locL(s, toL(s, add(p, s.V, -1)));
+
   /** Trace ray {p,u,n,L} through surface s. Returns {p,u,n,L,loc:[x,y],ci} or null. L is optical path length; loc is
    *  the hit point relative to the segment centre (across the parent's axis, or with oa 'angle' along its tangent plane);
    *  ci is the cosine of the angle of incidence. A line can meet the parent twice: the meeting counts where the ray crosses
    *  it the way the axis ray does at the segment centre (from the same side, s.side), so a segment may sit anywhere on the
    *  parent and be met from any direction (tilts through 90° and beyond). Without a side, the meeting nearer the centre.
    *  back: the light is on its way back (a double pass; see traceBack): it enters a refracting surface from the far side,
-   *  into the index before it, and meets a mirror from the same side as before. */
-  function hit(s, { p, u, n, L: opl = 0 }, back = false) {
+   *  into the index before it, and meets a mirror from the same side as before.
+   *  In a uniaxial crystal as its extraordinary ray (see eWave) a ray also carries k, its wave vector (world, |k| the index
+   *  its wave normal sees): u is then the ray's own direction (the energy's, off the wave normal), and its path is k·Δp. */
+  function hit(s, { p, u, n, L: opl = 0, k: kw }, back = false) {
     const P = toL(s, add(p, s.V, -1));
     const D = toL(s, u);
+    const kIn = kw && toL(s, kw);
+    const nr = kIn ? dot(kIn, D) : n; // (the path per mm along the ray)
     const { c } = s;
     const K = 1 + s.k;
     const M = [0, s.d, s.zM];
     const ts = roots(c, K, P, D, back && !s.mirror ? -s.side : s.side);
     const far = τ => (isFinite(s.zM) ? Math.hypot(...add(add(P, D, τ), M, -1)) : Math.abs(τ));
     if (!ts.length) return null;
-    const τ = ts.reduce((a, b) => (far(b) < far(a) ? b : a));
+    let τ = ts.reduce((a, b) => (far(b) < far(a) ? b : a));
+    const free = s.A || s.tor || s.F; // (not a conic alone)
+    if (free && !isFinite((τ = onAsphere(s, P, D, τ)))) {
+      if (s.F) s.unmet = (s.unmet || 0) + 1; // (a freeform the ray couldn't be found on: the lost-rays note says so)
+      return null;
+    }
     const L = add(P, D, τ);
-    const loc = s.seg ? [L[0], (L[1] - s.d) * s.tg[1] + (L[2] - s.zM) * s.tg[2]] : [L[0], L[1] - s.d];
-    const out = s.apX > 0 ? Math.abs(loc[0]) > s.apX || Math.abs(loc[1]) > s.ap : Math.hypot(...loc) > s.ap;
+    const loc = locL(s, L);
+    const [ax, ay] = s.apAt ?? [0, 0]; // (the aperture's centre, off the segment centre)
+    const out =
+      s.apX > 0
+        ? Math.abs(loc[0] - ax) > s.apX || Math.abs(loc[1] - ay) > s.ap
+        : Math.hypot(loc[0] - ax, loc[1] - ay) > s.ap;
     if ((s.ap > 0 && out) || !isFinite(L[2])) return null;
-    if (s.para) return lens(s, L, D, n, opl + n * τ, loc, back);
-    let N = unit([c * L[0], c * L[1], c * K * L[2] - 1]);
+    if (s.para) return lens(s, L, D, n, opl + nr * τ, loc, back);
+    let N = unit(free ? [...slopeXY(s, L[0], L[1]), -1] : [c * L[0], c * L[1], c * K * L[2] - 1]);
     let cos = -dot(D, N);
     if (cos < 0) {
       N = N.map(v => -v);
@@ -105,16 +233,31 @@
     if (s.gk) {
       // a grating: the part of n·D + g·ŷ along the surface is kept; the rest follows from the index (none: evanescent)
       const g = s.gk * s.lam;
-      const a = add(
-        D.map(v => n * v),
-        s.ge,
-        g,
-      );
+      const a = add(kIn ?? D.map(v => n * v), s.ge, g);
       const at = add(a, N, -dot(a, N));
       const w = n2 * n2 - dot(at, at);
       if (w < 0) return null;
       const u = unit(toW(s, add(at, N, (s.mirror ? 1 : -1) * Math.sqrt(w))));
-      return { p: add(s.V, toW(s, L)), u, n: n2, L: opl + n * τ + g * dot(s.ge, L), loc, ci: cos }; // (the path the grooves add)
+      return { p: add(s.V, toW(s, L)), u, n: n2, L: opl + nr * τ + g * dot(s.ge, L), loc, ci: cos }; // (the path the grooves add)
+    }
+    const into = s.mirror || back ? s.xIn : s.xOut; // the crystal the light goes on in, if any (a mirror: the one it is in)
+    if (kIn || into) {
+      // the part of the wave vector along the surface is kept; the rest follows from the medium it goes on in
+      const m = N.map(v => (s.mirror ? v : -v)); // (the way it goes on: into the surface, or back off a mirror)
+      const ki = kIn ?? D.map(v => n * v);
+      const t = add(ki, N, -dot(ki, N));
+      const w = into ? eWave(t, m, toL(s, into.ax), into.no, into.ne) : isoWave(t, m, n2);
+      if (!w) return null; // (TIR)
+      const k = w.k;
+      return {
+        p: add(s.V, toW(s, L)),
+        u: unit(toW(s, w.u)),
+        n: into ? Math.hypot(...k) : n2,
+        L: opl + nr * τ,
+        loc,
+        ci: cos,
+        ...(into && { k: toW(s, k) }),
+      };
     }
     const mu = n / n2;
     const g = 1 - mu * mu * (1 - cos * cos);
@@ -207,6 +350,7 @@
     let fy = [0, 1, 0]; // the incoming frame: fx, fy and the axis
     const lam = rows[0].lam ?? 0.55; // the primary wavelength (µm): what a grating diffracts the axis ray by
     const S = Object.assign([], { beam: rows[0].R || 0, ap: rows[0].ap || 1 }); // incoming beam ROC (for trace()) and pupil size
+    let x = null; // the crystal the light is in (see hit)
     for (const r of rows.slice(1)) {
       const P = add(ray.p, ray.u, t);
       const ey0 = [0, ray.u[2], -ray.u[1]];
@@ -215,7 +359,16 @@
       const pv = r.pivot;
       const ref = pv ? pv.ref : r.tilt;
       const seg = r.oa === 'angle';
-      const [yM, zM] = seg ? (c ? atAngle(c, r.k, r.d) : [0, 0]) : [r.d, sag(c, r.k, r.d * r.d)]; // the segment centre, local
+      const A = !seg && !para ? asphA(r.asph) : null; // (asphere terms, by power)
+      const tor = !seg && !para && typeof r.Rx === 'number'; // a toroid: its radius of rotation (0: a cylinder)
+      const cx = tor && r.Rx ? 1 / r.Rx : 0;
+      // a freeform's polynomial (about the segment centre by default)
+      const F = !seg && !para ? ffBuild(r.ff, r.d, { c, k: r.k, A, tor, cx }) : null;
+      const [yM, zM] = seg
+        ? c
+          ? atAngle(c, r.k, r.d)
+          : [0, 0]
+        : [r.d, F ? sagXY({ c, k: r.k, A, tor, cx, F }, 0, r.d) : sag(c, r.k, r.d * r.d, A)]; // the segment centre, local
       const at = pv?.at;
       const three = r.tiltY || r.clock || fx[0] !== 1 || fx[1] !== 0 || fx[2] !== 0;
       let s;
@@ -260,12 +413,28 @@
           nIn: ray.n,
         };
       }
-      Object.assign(s, { d: yM, zM, th: angleAt(c, r.k, yM, zM), seg, uIn: ray.u, exIn: fx, eyIn: fy });
+      Object.assign(s, {
+        d: yM,
+        zM,
+        th: angleAt(c, r.k, yM, zM),
+        seg,
+        A,
+        tor,
+        cx,
+        F,
+        uIn: ray.u,
+        exIn: fx,
+        eyIn: fy,
+      });
       if (para) Object.assign(s, { para, f: r.f || 0, n: r.n || ray.n });
       if (r.lines) {
         const az = ((r.groove || 0) * Math.PI) / 180;
         Object.assign(s, { gk: (r.order ?? 1) * r.lines * 1e-3, ge: [-Math.sin(az), Math.cos(az), 0], lam });
       }
+      // the crystal the light goes on in (a row with no and cax: as its extraordinary ray), world axis; a mirror keeps it
+      s.xIn = x;
+      if (!s.mirror) x = r.no && r.cax && !para ? { ax: unit(toW(s, r.cax)), no: r.no, ne: r.n } : null;
+      s.xOut = x;
       const Du = toL(s, ray.u);
       s.side = Math.sign(c * (yM * Du[1] + (1 + r.k) * zM * Du[2]) - Du[2]) || 0; // how the axis ray crosses the parent: sign of ∇F·u/2 at the centre
       if (seg) {
@@ -340,7 +509,14 @@
     if (!(Math.abs(r.u[2]) > 1e-12)) return out;
     const t = -r.p[2] / r.u[2];
     const p = add(r.p, r.u, t);
-    out.push({ p, u: r.u, n: r.n, L: r.L + r.n * t, loc: [p[0], p[1]], ci: Math.abs(r.u[2]) });
+    out.push({
+      p,
+      u: r.u,
+      n: r.n,
+      L: r.L + (r.k ? dot(r.k, r.u) : r.n) * t,
+      loc: [p[0], p[1]],
+      ci: Math.abs(r.u[2]),
+    });
     return out;
   }
   /** Ray from pupil point (px, py), field f, there and back in a double-pass system (S.dp): the states after each surface
@@ -357,6 +533,44 @@
     fan(a, n)
       .flatMap(([, x]) => fan(a, n).map(([, y]) => [x, y]))
       .filter(([x, y]) => x * x + y * y <= a * a * (1 + 1e-9));
+
+  /** Gauss–Legendre nodes and weights on [0, 1] (n of them; the weights sum to 1). */
+  function gaussLegendre(n) {
+    const x = [];
+    const w = [];
+    for (let i = 1; i <= n; i++) {
+      let z = Math.cos((Math.PI * (i - 0.25)) / (n + 0.5));
+      let dp = 1;
+      for (let it = 0; it < 100; it++) {
+        let [p1, p2] = [1, 0];
+        for (let j = 1; j <= n; j++) [p1, p2] = [((2 * j - 1) * z * p1 - (j - 1) * p2) / j, p1];
+        dp = (n * (z * p1 - p2)) / (z * z - 1);
+        const dz = p1 / dp;
+        z -= dz;
+        if (Math.abs(dz) < 1e-15) break;
+      }
+      x.push((1 - z) / 2);
+      w.push(1 / ((1 - z * z) * dp * dp));
+    }
+    return [x, w];
+  }
+
+  /** Pupil samples for Gaussian quadrature over the pupil (radius a): `rings` rings at Gauss–Legendre nodes in ρ², each of
+   *  4 × rings rays equally spaced, half a step off the y axis (so a system symmetric about it is sampled alike either
+   *  side) → [x, y, w], the weights summing to 1. A weighted mean over them is the pupil's mean (uniform illumination) of
+   *  any polynomial in x, y up to degree 4 rings − 2, so an RMS spot whose ray errors are polynomials up to degree
+   *  2 rings − 1 comes out exact: 6 rings (144 rays) where a square grid of 317 is a few % high and the hexapolar pattern's
+   *  rim ring makes it ~15% high. Its rays don't reach the rim: drawing and profiles keep the grid. */
+  function gaussPupil(a, rings = 6) {
+    const [u, w] = gaussLegendre(rings);
+    const m = 4 * rings;
+    return u.flatMap((v, i) =>
+      Array.from({ length: m }, (_, k) => {
+        const t = (2 * Math.PI * (k + 0.5)) / m;
+        return [a * Math.sqrt(v) * Math.sin(t), a * Math.sqrt(v) * Math.cos(t), w[i] / m];
+      }),
+    );
+  }
 
   /** Pupil-grid bundle for field f: per ray, [start, ...state after each surface]. */
   const bundle = (S, a, n, f) => grid(a, n).map(([x, y]) => [start(x, y, f, S.beam), ...trace(S, x, y, f)]);
@@ -378,9 +592,33 @@
 
   const fieldText = f => (Array.isArray(f) ? `(${f[0]}, ${f[1]})` : String(f));
 
+  /** Sets `reach` on each of S's tangent-frame freeforms without an aperture: how far from its centre (mm) the light
+   *  meets it, by 16 rim rays of the pupil (radius ap) at each field, so a refit in its parent's frame (ffParent) spans the
+   *  light rather than its normalisation radius (OpticStudio's is often far larger). Returns S. */
+  function ffReach(S, ap, fields = [0]) {
+    const at = S.flatMap((s, i) => (s.F?.tan && !(s.ap > 0) ? [i] : []));
+    if (!at.length || !(ap > 0)) return S;
+    const m = {};
+    for (const f of fields)
+      for (let a = 0; a < 16; a++) {
+        const φ = (a * Math.PI) / 8;
+        const T = trace(S, ap * Math.cos(φ), ap * Math.sin(φ), f, at.at(-1) + 1);
+        for (const i of at) {
+          const h = T[i];
+          if (!h) continue;
+          const F = S[i].F;
+          const r = Math.hypot(h.loc[0] - F.x0, h.loc[1] + (S[i].d || 0) - F.y0);
+          m[i] = Math.max(m[i] ?? 0, r);
+        }
+      }
+    for (const i of at) if (m[i] > 0) S[i].reach = m[i];
+    return S;
+  }
+
   Object.assign(Optics, {
     is3D,
     hit,
+    locOn,
     build,
     start,
     trace,
@@ -388,9 +626,11 @@
     traceDP,
     fan,
     grid,
+    gaussPupil,
     bundle,
     parseFields,
     fieldText,
+    ffReach,
   });
   if (typeof module === 'object') module.exports = Optics;
 })(typeof module === 'object' ? require('./conic.js') : globalThis.Optics);

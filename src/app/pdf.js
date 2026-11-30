@@ -6,17 +6,14 @@ function pdfPen() {
   const ops = [];
   const alphas = new Set();
   const n = v => +v.toFixed(3);
+  // '#rgb', '#rrggbb' or 'rgb(r, g, b)' / 'rgba(…)' (the wavelengths' colours are the last: they wrote NaN before)
   const col = (c, op) => {
+    const m = /^rgba?\(([^)]*)\)/i.exec(c);
     const h = c.replace('#', '');
-    const v = h.length === 3 ? [...h].map(x => x + x) : h.match(/../g);
-    return (
-      v
-        .slice(0, 3)
-        .map(x => n(parseInt(x, 16) / 255))
-        .join(' ') +
-      ' ' +
-      op
-    );
+    const v = m
+      ? m[1].split(/[\s,/]+/).slice(0, 3).map(x => (/%$/.test(x) ? parseFloat(x) / 100 : parseFloat(x) / 255))
+      : (h.length === 3 ? [...h].map(x => x + x) : h.match(/../g)).slice(0, 3).map(x => parseInt(x, 16) / 255);
+    return v.map(x => n(Math.min(1, Math.max(0, x || 0)))).join(' ') + ' ' + op;
   };
   const path = (polys, close) =>
     polys

@@ -16,7 +16,7 @@
   </head>
   <body>
     <header>
-      <b>Sloptical Design</b><span id="docName" title="Current file (• unsaved changes)"></span
+      <b>Sloptical Design</b><span id="docName" title="Current file (* unsaved changes)"></span
       ><span id="roBadge" hidden></span
       ><span id="roCfg" hidden
         ><button
@@ -47,6 +47,12 @@
           <button role="menuitem" data-f="saveas">Save as…<kbd data-k="⇧S"></kbd></button
           ><button
             role="menuitem"
+            data-f="versions"
+            title="Every version of this design saved in its file: what each changed, to open in a tab or revert to"
+          >
+            Versions…</button
+          ><button
+            role="menuitem"
             data-f="link"
             title="A link that opens this design (and its configurations) in Sloptical Design: paste it anywhere"
           >
@@ -75,7 +81,14 @@
             title="This design as one HTML file anyone can open and look through (hover the optics, pin popups: WFE, fringes, spots) but not change; it opens as the view is now, with its docked popups"
           >
             Export read-only page (.html)</button
-          ><button role="menuitem" data-f="zmx">Export Zemax (.zmx)</button>
+          ><button role="menuitem" data-f="zmx">Export Zemax (.zmx)</button
+          ><button
+            role="menuitem"
+            data-f="zmxedit"
+            title="The .zmx this design was imported from, with only what you changed written into it: its surfaces, coordinate breaks, solves, pickups and multi-configuration editor kept, so the file's designer can compare the two"
+          >
+            Export Zemax into the original (.zmx)…</button
+          >
           <button role="menuitem" data-f="batoid">Export batoid (.py)</button
           ><button role="menuitem" data-f="optiland">Export optiland (.py)</button
           ><span id="xMenu" style="display: contents"></span>
@@ -97,13 +110,19 @@
         id="zmxFile"
         accept=".zmx,.ZMX"
         hidden
-      /><input type="file" id="pyFile" accept=".py,text/x-python" multiple hidden /><input
+      /><input type="file" id="zmxOrig" accept=".zmx,.ZMX" hidden /><input
         type="file"
-        id="pyDir"
-        webkitdirectory
+        id="agfFile"
+        accept=".agf,.AGF"
         multiple
         hidden
-      />
+      /><input
+        type="file"
+        id="pyFile"
+        accept=".py,text/x-python"
+        multiple
+        hidden
+      /><input type="file" id="pyDir" webkitdirectory multiple hidden />
       <div class="menu">
         <button
           id="exBtn"
@@ -221,7 +240,7 @@
       ><select
         id="stigMode"
         aria-label="When optics move, Stigmatic (S switches)"
-        title="What moving an optic does. Holds foci: each image stays where it is in the room, and mirrors reshape to keep it there (flats on the way stay put too, the beam sliding across them). Foci follow: each image moves with its mirror (it keeps its place relative to where the beam hits it), so moving or tilting a mirror carries its image and focal plane along. Either way the mirror's shape is solved to image perfectly. Drag a focus's square to move it. S switches."
+        title="What moving an optic does. Holds foci: each image stays where it is in the room, and mirrors reshape to keep it there; the optics after the one moved stay put too, the beam sliding across them. Foci follow: each image moves with its mirror (it keeps its place relative to where the beam hits it), and the optics after it follow the image and the beam into it, so moving or tilting a mirror, a fold or a lens carries the rest of the system along, in focus. Either way the mirror’s shape is solved to image perfectly. Drag a focus’s square to move it. S switches."
       >
         <option value="follow">foci follow</option>
         <option value="hold">holds foci</option>
@@ -346,13 +365,23 @@
                 title="Fringes: an interferogram of the wavefront (on a double pass's way back, against the light going out)"
               >
                 Fringes
-              </button></span
+              </button
+              ><button
+                data-m="sag"
+                title="Sag: the surface's sag, or its departure from a best-fit sphere or paraboloid, over its aperture"
+              >
+                Sag
+              </button
+            ></span
             >
             <button class="popD" hidden aria-pressed="false" aria-label="Way out or way back">⇄</button>
             <button class="popX" aria-label="Close">×</button>
           </div>
           <div class="popS"></div>
           <div class="popE" hidden></div>
+          <div class="popF" role="group" aria-label="Fields shown" hidden></div>
+          <div class="popL" hidden></div>
+          <div class="popL popG" hidden></div>
           <canvas></canvas></div
       ></template>
       <div
@@ -446,12 +475,19 @@
               </button></span
             >
           </div>
+          <label
+            id="grooveRow"
+            hidden
+            title="The grooves turned about the surface’s own axis (°, counterclockwise looking at its face, from along its x): the grating stays where it is, only the direction it disperses in turns with them"
+            >Grooves turned <input id="groove" inputmode="decimal" autocomplete="off" />°</label
+          >
           <label id="cfgVaryRow" hidden
             ><input type="checkbox" id="cfgVary" /> Different in each configuration</label
           >
           <div id="solveBar" role="group" aria-label="Solve"></div>
         </div>
         <div id="lock" hidden role="dialog" aria-label="Focus locks"></div>
+        <div id="asph" hidden role="dialog" aria-label="Asphere terms"></div>
         <details>
           <summary>System JSON (edit or paste to load)</summary>
           <textarea id="json" spellcheck="false"></textarea>
@@ -596,10 +632,41 @@
           <p class="note" id="oConeNote"></p>
         </fieldset>
         <fieldset class="opts">
+          <legend>Units of the readouts (popups, watch window)</legend>
+          <label title="Spot sizes, footprints, beam radii, half-widths, lateral colour"
+            >Lateral
+            <select id="oULat"></select
+          ></label>
+          <label title="Wavefront errors: PV and RMS on the WFE and Fringes tabs and in the watch window"
+            >Wavefront
+            <select id="oUSurf"></select
+          ></label>
+          <label
+            title="Spot sizes (RMS or FWHM) and Airy radii on spot diagrams, and the watch window's spot at the image: as a length, or as an angle on the sky through the plate scale where the spot is (fields given as angles)"
+            >Spot size
+            <select id="oUSpot"></select
+          ></label>
+          <label
+            title="Spot diagrams and the watch window give a spot's size in x and in y apart (x × y): its RMS spread along each, or, with Spot sizes as FWHM, the FWHM of a Gaussian with that spread"
+            ><input id="oSpotXY" type="checkbox" /> Spot sizes in x and y separately</label
+          >
+          <p class="note">The design itself (the surface table, distances) stays in mm.</p>
+        </fieldset>
+        <fieldset class="opts">
           <legend>Surface table</legend>
           <label
             ><input id="oAutoHide" type="checkbox" /> Auto-hide (T): tuck it into the edge of the window, and
             open it when the mouse is over it</label
+          >
+        </fieldset>
+        <fieldset class="opts">
+          <legend>Saved files</legend>
+          <label
+            title="Each Save adds the design as a version, kept in the file after the design (File ▸ Versions). Off: files are written as the design alone, and the versions they had are left out"
+            ><input id="oVers" type="checkbox" /> Keep every saved version in the file</label
+          >
+          <label title="The oldest are dropped past this (each version is usually a few hundred bytes)"
+            >at most <input id="oVmax" type="number" min="1" step="1" style="width: 7ch" /> versions</label
           >
         </fieldset>
         <p class="note">
@@ -723,6 +790,48 @@
       </form>
     </dialog>
 
+    <dialog id="zedDlg" aria-labelledby="zedH">
+      <form method="dialog">
+        <h2 id="zedH">Exported into the original</h2>
+        <div id="zedBody" style="max-width: 560px; max-height: 60vh; overflow: auto"></div>
+        <menu><button value="ok" class="primary">OK</button></menu>
+      </form>
+    </dialog>
+
+    <dialog id="verDlg" aria-labelledby="verH">
+      <form method="dialog">
+        <h2 id="verH">Versions</h2>
+        <p id="verNote"></p>
+        <div id="verMain">
+          <div id="verSide">
+            <div id="verList" role="listbox" aria-label="Saved versions"></div>
+            <label id="verNoteL" title="A label for this version, written with the next save"
+              >Note <input id="verNoteIn" spellcheck="false" placeholder="e.g. sent to vendor"
+            /></label>
+          </div>
+          <div id="verRight">
+            <label id="verVsL"
+              >Changes <select id="verVs">
+                <option value="now">from it to now</option>
+                <option value="prev">it made (from the version before)</option>
+              </select></label
+            >
+            <p id="verSum"></p>
+            <div id="verBody"></div>
+          </div>
+        </div>
+        <menu>
+          <button type="button" id="verForget" title="Leave out every version saved before this one (from the next save on)">
+            Forget older</button
+          ><button type="button" id="verOpen" title="This version in a tab of its own, to look at beside this one">
+            Open in a tab</button
+          ><button type="button" id="verRevert" title="Put this design back as this version (undo brings your changes back)">
+            Revert to this</button
+          ><button value="ok" class="primary">Close</button>
+        </menu>
+      </form>
+    </dialog>
+
     <dialog id="closeDlg" aria-labelledby="closeH">
       <form method="dialog">
         <h2 id="closeH">Close this design?</h2>
@@ -758,13 +867,16 @@
     <script src="src/engine/zemax.js"></script>
     <script src="src/engine/python.js"></script>
     <script src="src/engine/configs.js"></script>
+    <script src="src/engine/zmxedit.js"></script>
     <script src="src/engine/shapes.js"></script>
+    <script src="src/engine/versions.js"></script>
     <script src="src/app/view3d.js"></script>
     <script src="src/app/pdf.js"></script>
     <script src="src/app/zip.js"></script>
     <script src="src/app/share.js"></script>
     <script src="src/app/presets.js"></script>
     <script src="src/app/state.js"></script>
+    <script src="src/app/units.js"></script>
     <script src="src/app/guard.js"></script>
     <script src="src/app/traced.js"></script>
     <script src="src/app/watch.js"></script>
@@ -774,9 +886,11 @@
     <script src="src/app/shapes.js"></script>
     <script src="src/app/extensions.js"></script>
     <script src="src/app/popups.js"></script>
+    <script src="src/app/sag.js"></script>
     <script src="src/app/canvas.js"></script>
     <script src="src/app/table.js"></script>
     <script src="src/app/locks.js"></script>
+    <script src="src/app/asph.js"></script>
     <script src="src/app/configs.js"></script>
     <script src="src/app/undo.js"></script>
     <script src="src/app/controls.js"></script>

@@ -18,10 +18,10 @@ const WQ = {
   mag: { g: 'sys', n: '|m|', get: () => (sys.rows[0].R ? nf(wSys().mag) + '×' : '— (collimated)') },
   plate: { g: 'sys', n: 'plate scale', get: () => (wSys().afocal ? '—' : `${nf(206265 / wSys().efl)}″/mm`) },
   size: { g: 'sys', n: 'layout size', get: () => `${nf(wSys().box[0])} × ${nf(wSys().box[1])} mm` },
-  wfe: { g: 'sys', n: 'RMS WFE at the image', f: 1, get: w => `${nf(wImg(w.fi).σ)} λ` },
+  wfe: { g: 'sys', n: 'RMS WFE at the image', f: 1, get: w => wWave(wImg(w.fi).σ) },
   strehl: { g: 'sys', n: 'Strehl at the image', f: 1, get: w => wImg(w.fi).strehl.toFixed(3) },
-  spot: { g: 'sys', n: 'RMS spot at the image', f: 1, get: w => wmm(wImg(w.fi).rms) },
-  airy: { g: 'sys', n: 'spot / Airy radius', f: 1, get: w => nf(wImg(w.fi).rms / wImg(w.fi).airy) + '×' },
+  spot: { g: 'sys', n: 'RMS spot at the image', f: 1, get: w => wSpot(wImg(w.fi).sp) },
+  airy: { g: 'sys', n: 'spot / Airy radius', f: 1, get: w => nf(wImg(w.fi).sp.rms / wImg(w.fi).airy) + '×' },
   axcol: {
     g: 'sys',
     n: 'axial colour (focus, longest − shortest λ)',
@@ -31,7 +31,7 @@ const WQ = {
     g: 'sys',
     n: 'lateral colour (chief ray at the image)',
     f: 1,
-    get: w => (wColor().ax === undefined ? '— (one λ)' : wmm(wColor().lat(w.fi))),
+    get: w => (wColor().ax === undefined ? '— (one λ)' : wLat(wColor().lat(w.fi))),
   },
   pspot: {
     g: 'sys',
@@ -39,10 +39,21 @@ const WQ = {
     f: 1,
     get: w => {
       const last = S.length - 1;
+      // by Gaussian quadrature (each λ alike) when every λ's rays get there, else the grids'
+      const qs = [S, ...BW.map(b => b.S)].map(Sl =>
+        Optics.quadSpot(Sl, sys.fields[w.fi], sys.rows[0].ap, r => r[last + 1]?.loc ?? null),
+      );
+      if (qs.every(Boolean))
+        return wSpot(
+          Optics.spot(
+            qs.flatMap(q => q.pts),
+            qs.flatMap(q => q.w),
+          ),
+        );
       const pts = [B[w.fi], ...BW.map(b => b.B[w.fi])].flatMap(Bf =>
         Bf.filter(r => r.length > last + 1).map(r => r[last + 1].loc),
       );
-      return wmm(Optics.spot(pts).rms);
+      return wSpot(Optics.spot(pts));
     },
   },
   lost: {
@@ -111,7 +122,7 @@ const WQ = {
           : `${b.R > 0 ? '+' : ''}${wmm(b.R)}`;
     },
   },
-  rad: { g: 'beam', n: 'beam radius', s: 1, f: 1, get: w => wmm(wBeam(w).rad) },
+  rad: { g: 'beam', n: 'beam radius', s: 1, f: 1, get: w => wLat(wBeam(w).rad) },
   bfno: { g: 'beam', n: 'beam f/#', s: 1, f: 1, get: w => wBeam(w).fno },
   fp: {
     g: 'beam',
@@ -120,7 +131,7 @@ const WQ = {
     f: 1,
     get: w => {
       const P = footprint(w.ri - 1, w.fi).map(q => q.loc);
-      return P.length ? wmm(Math.max(...P.map(p => Math.hypot(...p)))) : '—';
+      return P.length ? wLat(Math.max(...P.map(p => Math.hypot(...p)))) : '—';
     },
   },
   bspot: {
@@ -128,7 +139,7 @@ const WQ = {
     n: 'RMS spot on the plane',
     s: 1,
     f: 1,
-    get: w => wmm(Optics.spot(wBeam(w).pl.map(q => q.xy)).rms),
+    get: w => wSpot(wBeam(w).q ?? Optics.spot(wBeam(w).pl.map(q => q.xy)), false),
   },
   bwfe: {
     g: 'beam',
@@ -137,7 +148,7 @@ const WQ = {
     f: 1,
     get: w => {
       const b = wBeam(w);
-      return b.w ? `${nf(b.rms)} λ` : '—';
+      return b.w ? wWave(b.rms) : '—';
     },
   },
   bpv: {
@@ -147,7 +158,7 @@ const WQ = {
     f: 1,
     get: w => {
       const b = wBeam(w);
-      return b.w ? `${nf(b.pv)} λ` : '—';
+      return b.w ? wWave(b.pv) : '—';
     },
   },
   mapW: {
@@ -166,6 +177,13 @@ const WQ = {
         g.fillStyle = heat(b.opd[k] / m);
         g.fillRect(P / 2 + p[0] * sc - cell / 2, P / 2 - p[1] * sc - cell / 2, cell, cell);
       });
+      return (x, y) => {
+        const n = b.w.pp.findIndex(
+          pp => Math.max(Math.abs(pp[0] * sc - x), Math.abs(pp[1] * sc - y)) <= cell / 2,
+        );
+        const at = `pupil ${xyText(x / sc, y / sc, { u: { lat: opts.uLat }, R: a, px: 1 / sc })}`;
+        return Math.hypot(x, y) <= 1.1 * a * sc && at + (n < 0 ? '' : `  W ${wWave(b.opd[n])}`);
+      };
     },
   },
   mapS: {
@@ -187,6 +205,8 @@ const WQ = {
           1.5,
         ),
       );
+      const sc = (P / 2 - 3) / R;
+      return (x, y) => xyText(x / sc, y / sc, { u: { lat: opts.uLat }, R: R / 1.1, px: 1 / sc, d: 'Δ' });
     },
   },
   mapF: {
@@ -197,21 +217,40 @@ const WQ = {
     pic: (w, g, P) => {
       const s = S[w.ri - 1];
       const pts = footprint(w.ri - 1, w.fi).map(q => q.loc);
-      const R = 1.1 * Math.max(s.ap || 0, (s.ap && s.apX) || 0, ...pts.map(p => Math.hypot(...p))) || 1;
+      const [ax, ay] = (s.ap && s.apAt) || [0, 0]; // (an aperture off the segment centre)
+      const R =
+        1.1 *
+          Math.max(
+            (s.ap || 0) + Math.hypot(ax, ay),
+            (s.ap && s.apX) || 0,
+            ...pts.map(p => Math.hypot(...p)),
+          ) || 1;
       const sc = (P / 2 - 3) / R;
       if (s.ap) {
         g.strokeStyle = tok('--mute');
         g.beginPath();
-        if (s.apX > 0) g.rect(P / 2 - s.apX * sc, P / 2 - s.ap * sc, 2 * s.apX * sc, 2 * s.ap * sc);
-        else g.arc(P / 2, P / 2, s.ap * sc, 0, 7);
+        const [cx, cy] = [P / 2 + ax * sc, P / 2 - ay * sc];
+        if (s.apX > 0) g.rect(cx - s.apX * sc, cy - s.ap * sc, 2 * s.apX * sc, 2 * s.ap * sc);
+        else g.arc(cx, cy, s.ap * sc, 0, 7);
         g.stroke();
       }
       g.fillStyle = fc(w.fi);
       pts.forEach(p => g.fillRect(P / 2 + p[0] * sc - 0.75, P / 2 - p[1] * sc - 0.75, 1.5, 1.5));
+      return (x, y) => xyText(x / sc, y / sc, { u: { lat: opts.uLat }, R: R / 1.1, px: 1 / sc });
     },
   },
 };
 const wmm = v => (isFinite(v) ? `${nf(v)} mm` : v === Infinity || v === -Infinity ? '∞' : '—');
+// readouts in the units chosen (units.js): a lateral length (mm), a wavefront error (waves), a spot size at the image
+// (an angle through the EFL, if chosen and the system has one)
+const wLat = v => lenText(v, opts.uLat);
+const wWave = v => waveText(v, sys.lambda, opts.uSurf);
+const wSpot = (m, sky = true) => {
+  // a spot (Optics.spot) at the image: its RMS radius, or x × y (Options); as angles through the EFL, if chosen and sky
+  const U = { lat: opts.uLat, spot: opts.uSpot };
+  const k = sky && !wSys().afocal ? Math.abs(wSys().efl) : 0;
+  return opts.spotXY ? spotSizeXY(m.rx, m.ry, false, U, [k, k]) : spotSize(m.rms, false, U, k);
+};
 let wCache = null; // per update: system values, image values per field, beams per surface and field
 function wSys() {
   if (wCache.sys) return wCache.sys;
@@ -269,7 +308,10 @@ function wImg(fi) {
     return {
       σ,
       strehl: Math.exp(-((2 * Math.PI * σ) ** 2)),
-      rms: Optics.spot(st.map(q => q.loc)).rms,
+      // (by Gaussian quadrature when its rays all get there, else the grid's)
+      sp:
+        Optics.quadSpot(S, sys.fields[fi], sys.rows[0].ap, r => r[S.length]?.loc ?? null) ??
+        Optics.spot(st.map(q => q.loc)),
       airy: (0.61e-3 * sys.lambda) / wSys().na,
     };
   })());
@@ -288,6 +330,10 @@ function wBeam(w) {
       AX[j].u,
     );
     const mx = k => pl.reduce((v, q) => v + q.xy[k], 0) / pl.length;
+    // the RMS spot on the plane by Gaussian quadrature when its rays all get there (else null: the grid's)
+    const q = Optics.quadSpot(S, sys.fields[w.fi], sys.rows[0].ap, r =>
+      r.length > j ? Optics.toPlane([r[j]], at(j, sAt), AX[j].u)[0].xy : null,
+    );
     const NA =
       pl.length > 1
         ? Optics.na(
@@ -301,6 +347,7 @@ function wBeam(w) {
       w: ww,
       R: ww ? ww.R - (sAt - ww.s0) : NaN,
       pl,
+      q,
       opd,
       rad: pl.length ? Math.max(...pl.map(q => Math.hypot(q.xy[0] - mx(0), q.xy[1] - mx(1)))) : NaN,
       fno: !(NA >= 0) ? '—' : NA < 1e-6 ? '∞' : nf(1 / (2 * NA)),
@@ -413,9 +460,11 @@ function renderWatch() {
     g.clearRect(0, 0, P, P);
     g.strokeStyle = tok('--line');
     g.strokeRect(0.5, 0.5, P - 1, P - 1);
+    let at = null; // (a picture's hover readout: pic returns it)
     try {
-      if (ok(w)) WQ[w.q].pic(w, g, P);
+      if (ok(w)) at = WQ[w.q].pic(w, g, P);
     } catch {}
+    plotHover(c, at && ((x, y) => at(x - P / 2, P / 2 - y)));
   });
 }
 $('wList').onclick = e => {

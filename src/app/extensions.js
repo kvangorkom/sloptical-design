@@ -3,13 +3,16 @@
 // of the engine runs there too), but it can't reach this page, what the page stores, or the desktop app's files. A script
 // defines NAME, run(ctx) and optionally DESCRIPTION, TARGETS ('beam', 'surface', or 'export') and PARAMS (settings shown
 // with it); run gets the context (a dict: system, surfaces, target plane, the rays there per field, settings; plus
-// ctx.trace() and ctx.plane() to trace any ray) and returns a plot (see plotSpec), or for an export {filename, text, notes}
+// ctx.trace() and ctx.plane() to trace any ray, ctx.spots() for the app's own spot measures) and returns a plot (see plotSpec), or for an export {filename, text, notes}
 // (see exportDialog). Results arrive asynchronously; each place that shows one keeps its latest.
 // Scripts are kept in this browser (localStorage) with their settings; see extensions/README.md for the interface.
-const PYODIDE = 'https://cdn.jsdelivr.net/npm/pyodide@314.0.7/';
+/** Pyodide's full distribution: its own files and every package's wheel. (Not the npm package, which has only the core:
+ *  the packages a script imports, numpy and the rest, aren't there, and the error page that comes back in their place fails
+ *  its lock-file hash.) */
+const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v314.0.7/full/';
 /** Pyodide's own files and their hashes: a file that doesn't match is refused. The packages it fetches (numpy, …) are
  *  checked against the hashes in pyodide-lock.json, so these cover everything it loads. Update them with PYODIDE (the
- *  files are the npm package's: openssl dgst -sha384 -binary FILE | openssl base64 -A). */
+ *  files are the same as the npm package's: openssl dgst -sha384 -binary FILE | openssl base64 -A). */
 const PY_SRI = {
   'pyodide.mjs': 'sha384-Lp79fMwxa4n2BLtugpUAoQMlbxIdg8iCUiP1r3h7nJLkQjwlXT1JzZTeHVL+f4Dg',
   'pyodide.asm.mjs': 'sha384-/2281iaC0Iimw0B3Kagy1DBfZcJG3W4KYW+EmOqhsdY3fR9BJ88FE2Zt6y0KQKpa',
@@ -21,13 +24,29 @@ const PYBOOT = [
   'import json, math',
   'class Ctx(dict):',
   '    """The popup\'s context: a dict of data plus ray-trace helpers (see extensions/README.md in Sloptical Design)."""',
-  '    def trace(self, field, px, py):',
-  '        """States of the ray from pupil point (px, py) of the field, one per surface reached: dicts p, u (world), n, L."""',
-  '        return json.loads(self._js.trace(json.dumps(field) if isinstance(field, (list, tuple)) else field, px, py))',
-  '    def plane(self, segment, s, field, px, py):',
+  '    def trace(self, field, px, py, wavelength_um=None, surface=None):',
+  '        """States of the ray from pupil point (px, py) of the field, at the start and after each surface reached: dicts p, u',
+  "        (world), n, L, loc (the hit in that surface's own x, y). With surface, only the state after it (None if lost).",
+  '        wavelength_um: another wavelength, through the same optics. px, py may be sequences: a list back, one per ray."""',
+  '        return json.loads(self._js.trace(_f(field), *_pp(px, py), wavelength_um, surface))',
+  '    def plane(self, segment, s, field, px, py, wavelength_um=None):',
   '        """The ray on the plane s mm along axis segment `segment` (0: pupil to the first surface; k: after surface k-1),',
-  '        perpendicular to the axis: x, y (mm from the axis point), dx, dy, dz (direction cosines there), index, L. None if lost."""',
-  '        return json.loads(self._js.plane(segment, s, json.dumps(field) if isinstance(field, (list, tuple)) else field, px, py))',
+  '        perpendicular to the axis: x, y (mm from the axis point), dx, dy, dz (direction cosines there), index, L. None if lost.',
+  '        wavelength_um: another wavelength, through the same optics. px, py may be sequences: a list back, one per ray."""',
+  '        return json.loads(self._js.plane(segment, s, _f(field), *_pp(px, py), wavelength_um))',
+  '    def spots(self, segment, s, wavelengths_um, fields, rays=31, surface=None, fwhm=(), diffraction=False, dispersion=False):',
+  '        """The app\'s own spot measures (its Spot tab\'s size against wavelength): per wavelength, per field, the pupil',
+  '        grid `rays` across traced to the plane (with surface: on that surface, in its own x, y): a dict cx, cy, rms, rx, ry,',
+  '        n; with dispersion also D (mm/µm), e (its direction) and re (the RMS along e); fwhm: which of "x", "y", "e", "r" to',
+  '        measure from the profile (fw), with diffraction also wd (diffraction alone), fg (without it) and na. None where',
+  '        fewer than 2 rays get there."""',
+  '        o = {"fwhm": list(fwhm), "diff": bool(diffraction), "disp": bool(dispersion)}',
+  '        return json.loads(self._js.spots(segment, s, json.dumps(_clean(list(wavelengths_um))),',
+  '                                         json.dumps(_clean(list(fields))), int(rays), surface, json.dumps(o)))',
+  'def _f(field): return json.dumps(_clean(field)) if hasattr(field, "__len__") else field',
+  'def _pp(px, py):',
+  '    if hasattr(px, "__len__"): return json.dumps(_clean(px)), json.dumps(_clean(py))',
+  '    return float(px), float(py)',
   'def _clean(o):',
   '    if hasattr(o, "tolist"): o = o.tolist()',
   '    if isinstance(o, float): return o if math.isfinite(o) else None',
@@ -46,52 +65,22 @@ function pyWorker() {
   let ready;
   const spaces = new Map(); // script id → its namespace
   let lay = { key: null };
-  const layout = rows => {
-    const key = JSON.stringify(rows);
-    if (lay.key !== key) {
-      const S = Optics.build(rows);
-      lay = { key, S, AX: [{ p: [0, 0, 0], u: [0, 0, 1] }, ...S.map(s => ({ p: s.P, u: s.uOut }))] };
-    }
-    return lay;
-  };
-  /** A plane's axes across the beam, as Optics.toPlane measures x and y (3D: Optics.axesAcross), so directions there are in
-   *  the same frame as positions. */
-  const axes = u =>
-    Optics.axesAcross(u) ?? [
-      [1, 0, 0],
-      [0, u[2], -u[1]],
-    ];
-  /** ctx.trace and ctx.plane, on the design's own surfaces (the same engine as the page's). A field may come as JSON (a pair
-   *  [x, y] from Python). */
+  /** ctx.trace, ctx.plane and ctx.spots, on the design's own surfaces (Optics.rayAccess: the same engine as the page's), kept while the
+   *  rows stay the same. From Python: a field as JSON (a pair [x, y]), and px, py either numbers or JSON lists (a batch: a
+   *  list back, one per ray). */
   const helpers = rows => {
-    const { S, AX } = layout(rows);
-    const ray = (f, px, py_) => {
-      if (typeof f === 'string') f = JSON.parse(f);
-      return [Optics.start(px, py_, f, S.beam), ...Optics.trace(S, px, py_, f)];
+    const key = JSON.stringify(rows);
+    if (lay.key !== key) lay = { key, A: Optics.rayAccess(rows) };
+    const { A } = lay;
+    const arg = v => (typeof v === 'string' ? JSON.parse(v) : v);
+    const each = (px, py_, one) => {
+      [px, py_] = [arg(px), arg(py_)];
+      return JSON.stringify(Array.isArray(px) ? px.map((x, k) => one(x, py_[k])) : one(px, py_));
     };
     return {
-      trace: (f, px, py_) => JSON.stringify(ray(f, px, py_).map(q => ({ p: q.p, u: q.u, n: q.n, L: q.L }))),
-      plane: (j, s, f, px, py_) => {
-        const r = ray(f, px, py_);
-        if (r.length <= j) return 'null';
-        const u = AX[j].u;
-        const [ex, ey] = axes(u);
-        const [q] = Optics.toPlane(
-          [r[j]],
-          AX[j].p.map((v, k) => v + s * u[k]),
-          u,
-        );
-        const d = q.u;
-        return JSON.stringify({
-          x: q.xy[0],
-          y: q.xy[1],
-          dx: Optics.dot(d, ex),
-          dy: Optics.dot(d, ey),
-          dz: Optics.dot(d, u),
-          index: q.n,
-          L: q.L,
-        });
-      },
+      trace: (f, px, py_, l, i) => each(px, py_, (x, y) => A.trace(arg(f), x, y, l, i)),
+      plane: (j, s, f, px, py_, l) => each(px, py_, (x, y) => A.plane(j, s, arg(f), x, y, l)),
+      spots: (j, s, L, F, n, i, o) => JSON.stringify(A.spots(j, s, arg(L), arg(F), n, i ?? null, arg(o))),
     };
   };
   async function init({ engine, base, sri, boot }) {
@@ -146,7 +135,13 @@ function pyWorker() {
         spaces.get(m.id)?.destroy();
         spaces.set(m.id, g);
         return reply({
-          ok: { name: get('NAME'), desc: get('DESCRIPTION'), targets: get('TARGETS'), params: get('PARAMS') },
+          ok: {
+            name: get('NAME'),
+            desc: get('DESCRIPTION'),
+            targets: get('TARGETS'),
+            params: get('PARAMS'),
+            after: get('AFTER'),
+          },
         });
       }
       if (m.t === 'drop') {
@@ -255,6 +250,8 @@ function peek(e) {
   const n = e.code.match(/^NAME\s*=\s*(["'])(.*?)\1/m);
   if (t) e.targets = [...t[1].matchAll(/["'](\w+)["']/g)].map(x => x[1]);
   if (n) e.name = n[2];
+  const a = e.code.match(/^AFTER\s*=\s*(["'])(.*?)\1/m);
+  e.after = a ? a[2] : null;
   return e;
 }
 for (const e of exts) {
@@ -283,8 +280,14 @@ const saveExts = () => {
     );
   } catch {}
 };
-const extFor = surf =>
-  exts.filter(e => (e.targets ?? ['beam', 'surface']).includes(surf ? 'surface' : 'beam'));
+/** The extensions for a popup: a surface's or a beam's; with segment j (the popup's plane is in it), only those whose AFTER
+ *  type (as the table's Type column names it, e.g. 'grating') is met by some surface before the plane. */
+const extFor = (surf, j) =>
+  exts.filter(
+    e =>
+      (e.targets ?? ['beam', 'surface']).includes(surf ? 'surface' : 'beam') &&
+      (!e.after || j == null || sys.rows.slice(1, j + 1).some(r => typeOf(r) === e.after)),
+  );
 /** Run a script's top level (in the worker, its own namespace) and read its interface; packages it imports load first. */
 function loadExt(e) {
   return (e.ready ??= python()
@@ -296,6 +299,7 @@ function loadExt(e) {
         name: String(i.name ?? e.file),
         desc: String(i.desc ?? ''),
         targets: Array.isArray(i.targets) ? i.targets.map(String) : ['beam', 'surface'],
+        after: typeof i.after === 'string' ? i.after : null,
         params: Object.fromEntries(
           Object.entries(P).filter(
             ([k, d]) => d && typeof d === 'object' && !/^(__proto__|constructor|prototype)$/.test(k),
@@ -465,15 +469,17 @@ $('pyDir').onchange = async e => {
 function extDialog() {
   renderExtList();
   $('extStatus').textContent = '';
-  $('extScan').hidden = !/^https?:/.test(location.protocol) || !!Object.keys(bundled).length;
+  // (no folder to scan in the hosted build: its extensions are bundled into the page, as main.js reads them)
+  $('extScan').hidden =
+    !/^https?:/.test(location.protocol) || !!document.querySelector('script[type="text/x-python"][data-ext]');
   $('extDlg').showModal();
   if (!$('extScan').hidden) $('extScan').click();
 }
 
 /** Add the extension tabs that fit this popup's target (once per change of the list). */
-function syncExtTabs(p, surf) {
+function syncExtTabs(p, surf, j) {
   const m = p.el.querySelector('.popM');
-  const want = extFor(surf);
+  const want = extFor(surf, j);
   const key = want.map(e => e.id + e.name).join();
   if (m.dataset.ext === key) return;
   m.dataset.ext = key;
@@ -486,6 +492,11 @@ function syncExtTabs(p, surf) {
     m.append(b);
   });
 }
+/** The unit spot sizes are read in (File ▸ Options ▸ Units): an angle on the sky (deg, arcmin, arcsec, rad: through the
+ *  plate scale, so only with fields as angles), else a length (mm, um, m; auto: um). */
+const spotUnit = () =>
+  ANG[opts.uSpot] && !sys.rows[0].R ? opts.uSpot : ['mm', 'um', 'm'].includes(opts.uLat) ? opts.uLat : 'um';
+const UNIT_SYM = { deg: '°', arcmin: '′', arcsec: '″', rad: 'rad', mm: 'mm', um: 'µm', m: 'm' };
 /** The context a script's run(ctx) receives (JSON; lengths in mm, angles in degrees, positions [y, z] in the layout's frame). */
 function extCtx(e, tg) {
   const a = sys.rows[0].ap;
@@ -498,6 +509,7 @@ function extCtx(e, tg) {
     wavelengths_um: sys.lambdas ?? [sys.lambda],
     fields: sys.fields,
     field_unit: sys.rows[0].R ? 'mm' : 'deg',
+    spot_unit: spotUnit(),
     pupil: { semi_diameter: a, beam_R: S.beam },
     surfaces: S.map((q, k) => ({
       index: k,
@@ -519,6 +531,8 @@ function extCtx(e, tg) {
       aoi_deg: q.aoi,
       foci: Optics.foci(q).map(f => f && yz(f)),
       tilt_y: sys.rows[k + 1].tiltY ?? 0,
+      lines: sys.rows[k + 1].lines ?? 0, // a grating: lines/mm and order (0: not one)
+      order: sys.rows[k + 1].lines ? (sys.rows[k + 1].order ?? 1) : 0,
       clock: sys.rows[k + 1].clock ?? 0, // 3D: the same in full [x, y, z] (the y–z pairs above drop x)
       xyz: {
         vertex: q.V,
@@ -609,6 +623,7 @@ function extDraw(p, e, r) {
   pc.style.height = H + 'px';
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
+  plotHover(pc, null);
   const say = lines => {
     g.font = '11px ' + tok('--mono');
     g.fillStyle = tok('--mute');
@@ -620,7 +635,7 @@ function extDraw(p, e, r) {
     return say(e.err ? [`${e.name}: ${e.err}`] : ['Loading Python… (the first time takes a few seconds)']);
   if (!r) return say(['Running…']);
   if (r.err) return say([`${e.name} raised an error:`, ...pyErr(r.err)]);
-  plotSpec(g, r.out, W, H);
+  plotHover(pc, plotSpec(g, r.out, W, H));
 }
 /** The last lines of a Python traceback, without the bridge's own frame. */
 function pyErr(err) {
@@ -694,11 +709,12 @@ $('xCopy').onclick = () => {
   );
 };
 /** Settings for the extension (PARAMS): 'surface' (an optic's index, 'previous', or with pupil: true also 'pupil'), 'number',
- *  'choice' (options) or 'bool'. */
+ *  'choice' (options) or 'bool'; a title is its tooltip. */
 function extControls(p, e) {
   const box = p.el.querySelector('.popE');
   const P = Object.entries(e?.params ?? {});
-  const key = e?.id + JSON.stringify(e?.params) + S.map((_, k) => label(k)).join();
+  const su = UNIT_SYM[spotUnit()]; // ({spot_unit} in a label or title: the spot sizes' unit)
+  const key = e?.id + JSON.stringify(e?.params) + S.map((_, k) => label(k)).join() + su;
   if (box.dataset.k === key) return;
   box.dataset.k = key;
   const esc = escHTML; // (the settings are the script's to name: everything it says is escaped)
@@ -710,7 +726,7 @@ function extControls(p, e) {
   ];
   box.innerHTML = P.map(
     ([k, d]) =>
-      `<label>${esc(d.label ?? k)} ` +
+      `<label${d.title ? ` title="${esc(String(d.title).replaceAll('{spot_unit}', su))}"` : ''}>${esc(String(d.label ?? k).replaceAll('{spot_unit}', su))} ` +
       (d.type === 'surface'
         ? `<select data-p="${esc(k)}">${optics
             .filter(([o]) => o !== 'pupil' || d.pupil)
@@ -760,9 +776,10 @@ function wrap(g, lines, w) {
     return [...out, cur];
   });
 }
-/** Draw an extension's result: { series: [{x, y, label?, points?, color?}], xlabel, ylabel, xlog, ylog, xlim, ylim
+/** Draw an extension's result: { series: [{x, y, label?, points?, color?, dash?}], xlabel, ylabel, xlog, ylog, xlim, ylim
  *  ([lo, hi], either null for automatic), hlines: [{y, label?}], vlines: [{x, label?}], notes: [text], title }. Series are
- *  lines, or dots with points: true; anything past a fixed limit is clipped. */
+ *  lines, or dots with points: true; anything past a fixed limit is clipped. Returns its hover readout (plotHover): the
+ *  axes' values under the cursor, in the script's own units (its labels'). */
 function plotSpec(g, o, W, H) {
   const ser = (o.series ?? []).map(sr => ({
     ...sr,
@@ -785,7 +802,7 @@ function plotSpec(g, o, W, H) {
     g.fillText(l, 6, bottom + 14 * k + 12);
   });
   const all = ser.flatMap(sr => sr.pts);
-  if (!all.length) return;
+  if (!all.length) return null;
   const tr = log => (log ? v => Math.log10(v) : v => v);
   const fx = tr(o.xlog);
   const fy = tr(o.ylog);
@@ -901,18 +918,51 @@ function plotSpec(g, o, W, H) {
     g.lineWidth = 1.5;
     if (sr.points) sr.pts.forEach(([x, y]) => g.fillRect(X(x) - 1.5, Y(y) - 1.5, 3, 3));
     else {
+      g.setLineDash(Array.isArray(sr.dash) ? sr.dash : []); // (dash: a line's dash pattern, px)
       g.beginPath();
       sr.pts.forEach(([x, y], n) => g[n ? 'lineTo' : 'moveTo'](X(x), Y(y)));
       g.stroke();
+      g.setLineDash([]);
     }
   });
   g.restore();
+  if (ser.length > 1) {
+    // the key, on the plot's background (faintly see-through) so the curves under it don't muddle it
+    const kw = Math.max(...ser.map(sr => (sr.label ? g.measureText(sr.label).width : 0)));
+    if (kw > 0) {
+      g.save();
+      g.globalAlpha = 0.85;
+      g.fillStyle = tok('--panel');
+      g.fillRect(R - 26 - kw, T + 1, kw + 26, 12 * ser.length + 2);
+      g.restore();
+    }
+  }
   if (ser.length > 1)
     ser.forEach((sr, k) => {
+      // the key: each label with a sample of its line (dashed as drawn) or its dot
       if (!sr.label) return;
-      g.fillStyle = sr.color ?? fc(k);
+      const y = T + 10 + 12 * k;
+      g.fillStyle = g.strokeStyle = sr.color ?? fc(k);
+      if (sr.points) g.fillRect(R - 10, y - 5, 3, 3);
+      else {
+        g.lineWidth = 1.5;
+        g.setLineDash(Array.isArray(sr.dash) ? sr.dash : []);
+        g.beginPath();
+        g.moveTo(R - 18, y - 3.5);
+        g.lineTo(R - 2, y - 3.5);
+        g.stroke();
+        g.setLineDash([]);
+      }
       g.textAlign = 'right';
-      g.fillText(sr.label, R - 2, T + 10 + 12 * k);
+      g.fillText(sr.label, R - 22, y);
       g.textAlign = 'left';
     });
+  const un = (log, v) => (log ? 10 ** v : v);
+  const v3 = v => (Math.abs(v) >= 1e4 || (v && Math.abs(v) < 1e-3) ? v.toExponential(2) : +v.toPrecision(4));
+  return (x, y) =>
+    x >= L &&
+    x <= R &&
+    y >= T &&
+    y <= Bm &&
+    `${o.xlabel || 'x'} ${v3(un(o.xlog, x0 + ((x - L) / (R - L)) * (x1 - x0)))}  ${o.ylabel || 'y'} ${v3(un(o.ylog, y0 + ((Bm - y) / (Bm - T)) * (y1 - y0)))}`;
 }

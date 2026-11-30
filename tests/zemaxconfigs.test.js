@@ -192,3 +192,203 @@ describe('Zemax: a double pass written out', () => {
     });
   });
 });
+
+describe('Zemax: what differs between configurations, as OpticStudio would hold it', () => {
+  /** Every ray of a small grid traced through rows a and b agrees where it ends (in the room). */
+  function sameRays(a, b, tol, msg) {
+    const [A, B] = [a, b].map(rs => O.build(rs));
+    const ap = a[0].ap;
+    for (const [x, y] of [
+      [0, 0],
+      [0, 0.9],
+      [0.9, 0],
+      [-0.6, -0.6],
+    ]) {
+      const p = O.trace(A, x * ap, y * ap, 0);
+      const q = O.trace(B, x * ap, y * ap, 0);
+      assert.ok(p.length === A.length && q.length === B.length, `${msg}: ray (${x}, ${y}) reaches the end`);
+      near(dist(p.at(-1).p, q.at(-1).p), 0, tol, `${msg}: ray (${x}, ${y})`);
+    }
+  }
+
+  // a Wollaston of a (made-up) catalogue crystal, axes crossed (y, then x) and across the beam, then a focusing mirror:
+  // ordinary then extraordinary in configuration 1, the other way round in 2 (as a spectropolarimeter's two beams)
+  const agf = [
+    'CC Test crystals',
+    'NM XTAL 2 0 1.53 70 0 0 0',
+    'CD 0.5 0.005 0.4 0.01 2.0 500 0 0 0 0',
+    'NM XTAL-E 2 0 1.55 68 0 0 0',
+    'CD 0.52 0.005 0.41 0.01 2.1 500 0 0 0 0',
+  ].join('\n');
+  const glasses = Object.fromEntries(
+    Object.entries(O.parseAGF(agf)).map(([k, g]) => [k, { ...g, cat: 'TESTCAT' }]),
+  );
+  const zmx = (head, surfs) =>
+    [...head, ...surfs.flatMap((s, i) => [`SURF ${i}`, ...s.map(l => '  ' + l)])].join('\r\n');
+  const wollaston = zmx(
+    [
+      ...['ENPD 4', 'FTYP 0 0 1 1', 'YFLN 0', 'WAVM 1 0.5875618 1', 'PWAV 1', 'GCAT SCHOTT TESTCAT', 'MNUM 2 1'],
+      'MOFF 0 1 "o then e" 0 0 0 1 1 0 0.0 "" 0',
+      'MOFF 0 2 "e then o" 0 0 0 1 1 0 0.0 "" 0',
+      'PRAM 2 1 0.0E+00 0 1 0 1 1 1 0 0 "" 0',
+      'PRAM 2 2 1.0E+00 0 1 0 1 1 1 0 0 "" 0',
+      'PRAM 6 1 1.0E+00 0 1 0 1 1 1 0 0 "" 0',
+      'PRAM 6 2 0.0E+00 0 1 0 1 1 1 0 0 "" 0',
+    ],
+    [
+      ['DISZ INFINITY'],
+      ['STOP', 'DISZ 10'],
+      ['COMM W1', 'TYPE BIRE__IN', 'PARM 3 1', 'GLAS XTAL 0 0 1.53 70', 'DISZ 5'],
+      ['TYPE COORDBRK', 'PARM 3 35', 'DISZ 0'],
+      ['COMM W1 out', 'TYPE BIRE_OUT', 'GLAS XTAL 0 0 1.53 70', 'DISZ 0'],
+      ['COMM Gap', 'DISZ 0'],
+      ['COMM W2', 'TYPE BIRE__IN', 'PARM 1 1', 'PARM 2 1', 'GLAS XTAL 0 0 1.53 70', 'DISZ 0'],
+      ['TYPE COORDBRK', 'PARM 3 -35', 'DISZ 5'],
+      ['COMM W2 out', 'TYPE BIRE_OUT', 'DISZ 50'],
+      ['COMM Mirror', 'CURV -0.005', 'GLAS MIRROR', 'DISZ -100'],
+      ['COMM Image'],
+    ],
+  );
+
+  test('a crystal by its catalogue name as birefringent surfaces, only its mode differing: each configuration traced', () => {
+    const im = O.fromZemax(wollaston, { plane: '3d', glasses });
+    const D = designsOf({ rows: [], configs: im.configs });
+    const ex = rs => rs.filter(r => r.cax).map(r => r.name);
+    assert.deepEqual([0, 1].map(ci => ex(D[ci].rows)), [['W2'], ['W1']], 'the extraordinary ray in each');
+    const { text, warnings } = O.zemaxConfigs(D, { lambda: 0.5875618, glasses });
+    assert.deepEqual(warnings, []);
+    assert.match(text, /^GCAT SCHOTT TESTCAT$/m);
+    const types = text.match(/TYPE BIRE_[_A-Z]+/g);
+    assert.deepEqual(types, ['TYPE BIRE__IN', 'TYPE BIRE_OUT', 'TYPE BIRE__IN', 'TYPE BIRE_OUT']);
+    assert.ok(!/___BLANK/.test(text), 'no model glasses');
+    assert.ok(/GLAS XTAL 0 0 1\.53/.test(text), 'the crystal by name, its n_d and V_d as the catalogue has them');
+    // the mode (parameter 1) in the editor, the axis (parameters 2 to 4) in the lens data: one crystal for both
+    const surfs = text.split(/\r\nSURF \d+\r\n/).slice(1);
+    const bire = surfs.map((s, i) => [i, s]).filter(([, s]) => /TYPE BIRE__IN/.test(s));
+    const modes = bire.map(([i]) =>
+      text.match(new RegExp(`^PRAM ${i} \\d \\S+ 0 1 `, 'gm')).map(l => +l.split(' ')[3]),
+    );
+    assert.deepEqual(modes, [
+      [0, 1],
+      [1, 0],
+    ]);
+    const ax = bire.map(([, s]) =>
+      [2, 3, 4].map(p => Math.abs(+(s.match(new RegExp(`^  PARM ${p} (\\S+)$`, 'm'))?.[1] ?? 0))),
+    );
+    ax.forEach(a => a.forEach((v, k) => near(v, Math.round(v), 1e-12, `axis ${k}`)));
+    assert.deepEqual(ax.map(a => a.map(Math.round)), [
+      [0, 1, 0],
+      [1, 0, 0],
+    ]);
+    const back = O.fromZemax(text, { plane: '3d', glasses });
+    D.forEach((d, ci) => sameRays(d.rows, importedRows(back, ci), 1e-9, d.name));
+  });
+
+  test('without the catalogue, this tool’s own crystal by its name (OpticStudio’s BIREFRINGENT)', () => {
+    const im = O.fromZemax(wollaston.replace(/XTAL/g, 'MGF2'), { plane: '3d' });
+    const { text, warnings } = O.zemaxConfigs(designsOf({ rows: [], configs: im.configs }), { lambda: 0.5875618 });
+    assert.deepEqual(warnings, []);
+    assert.match(text, /^GCAT SCHOTT BIREFRINGENT$/m);
+    assert.equal(text.match(/TYPE BIRE__IN/g).length, 2);
+  });
+
+  test('a crystal no catalogue names: isotropic nₑ, said so; its model glass per configuration (MIND, MABB)', () => {
+    const im = O.fromZemax(wollaston, { plane: '3d', glasses });
+    const D = designsOf({ rows: [], configs: im.configs });
+    for (const d of D)
+      for (const r of d.rows) for (const k of ['sell', 'sellO', 'glass', 'abbe', 'abbeO']) delete r[k];
+    const { text, warnings } = O.zemaxConfigs(D, { lambda: 0.5875618 });
+    assert.ok(warnings.length && warnings.every(w => /no catalogue names/.test(w)), warnings.join('; '));
+    assert.ok(!/BIRE/.test(text));
+    assert.equal(text.match(/^MIND /gm).length, 4, 'the glasses that differ (n_d), in the editor');
+    assert.ok(!/^MABB /m.test(text), 'their Abbe numbers (none) alike');
+    const back = O.fromZemax(text, { plane: '3d' });
+    const iso = rows => rows.map(r => (({ cax, no, ...q }) => q)(r)); // (as written: isotropic, of nₑ)
+    D.forEach((d, ci) => sameRays(iso(d.rows), importedRows(back, ci), 1e-9, d.name));
+  });
+
+  test('a catalogue glass by its name in a single design too', () => {
+    const rows = [
+      { R: 0, t: 10, ap: 4 },
+      surf({ name: 'Plate', n: 0, t: 5 }),
+      surf({ name: 'Back', t: 20 }),
+    ];
+    rows[1].sell = glasses.XTAL.sell;
+    rows[1].n = O.sellN(rows[1].sell, 0.5);
+    const txt = O.zemax(rows, { lambda: 0.5, glasses });
+    assert.match(txt, /GLAS XTAL 0 0/);
+    assert.match(txt, /^GCAT SCHOTT TESTCAT$/m);
+  });
+});
+
+describe('Zemax: fixed hardware written as one surface', () => {
+  const DEF = { name: '', type: 'refract', R: 0, k: 0, d: 0, tilt: 0, t: 0, n: 1, ap: 0 };
+  /** A prism whose glass differs by configuration, turned out of the plane, so each configuration's light reaches the OAP
+   *  (a freeform) clocked its own way; the OAP and detector are fixed hardware. */
+  function clocked() {
+    const sys = {
+      fields: [0],
+      rows: [
+        { R: 0, t: 20, ap: 5 },
+        { ...DEF, name: 'Prism in', n: 1.5, t: 5 },
+        { ...DEF, name: 'Prism out', tilt: 10, tiltY: 6, t: 100 },
+        {
+          ...DEF,
+          type: 'mirror',
+          name: 'OAP',
+          R: -400,
+          k: -1,
+          d: 60,
+          t: 150,
+          ff: { type: 'xy', norm: 10, c: { '2,1': 2e-4, '3,0': 1e-4, '0,3': -1e-4 } },
+        },
+        { ...DEF, name: 'Detector' },
+      ],
+    };
+    O.addConfig(sys);
+    O.setVariesByConfig(sys, sys.rows[1].id, 'n', true);
+    sys.rows[1].n = 1.6;
+    O.writeBack(sys);
+    O.setFixed(sys, true);
+    return sys;
+  }
+
+  test('a placed freeform: its frame and terms the placing configuration’s, only the breaks around it differ', () => {
+    const sys = clocked();
+    const D = O.exportDesigns(sys);
+    assert.ok(D[1].placed.size > 0, 'configuration 2 has placed rows');
+    const { text, warnings } = O.zemaxConfigs(D, { glasses: {} });
+    assert.ok(!warnings.some(w => /terms differ/.test(w)), warnings.join('; '));
+    const back = O.fromZemax(text, { plane: '3d' });
+    D.forEach((d, ci) => {
+      const rows = importedRows(back, ci);
+      const ap = d.rows[0].ap;
+      const [A, B] = [d.rows, rows].map(rs => O.build(rs));
+      for (const [x, y] of [
+        [0, 0],
+        [0, 0.8],
+        [0.8, 0],
+        [-0.5, 0.5],
+      ]) {
+        const p = O.trace(A, x * ap, y * ap, 0).at(-1);
+        const q = O.trace(B, x * ap, y * ap, 0).at(-1);
+        near(dist(p.p, q.p), 0, 1e-7, `${d.name}: ray (${x}, ${y})`);
+      }
+    });
+  });
+
+  test('a placed surface keeps its own name in each configuration (MCOM)', () => {
+    const sys = clocked();
+    const id = sys.rows[4].id;
+    O.setVariesByConfig(sys, id, 'name', true);
+    sys.configs.list[1].set[id].name = 'Camera';
+    const D = O.exportDesigns(sys);
+    assert.ok(D[1].placed.has(id), 'the detector is placed by configuration 1');
+    const { text } = O.zemaxConfigs(D, { glasses: {} });
+    const mcom = text.split(/\r?\n/).filter(l => l.startsWith('MCOM'));
+    assert.deepEqual(
+      mcom.map(l => l.match(/"([^"]*)"/)[1]),
+      ['Detector', 'Camera'],
+    );
+  });
+});

@@ -1,24 +1,57 @@
 // shapes.js — shapes: rectangles, circles and lines sketched on the layout (world mm, fixed in place), drawn under everything with
 // their dimensions. sys.shapes: {type: 'rect', z, y, w, h, a} (centre, size, rotation in degrees CCW, default 0),
 // {type: 'circle', z, y, d}, {type: 'line', z, y, z2, y2}. Scripts can add 3D envelopes too ({type: 'box' | 'cylinder'}, see
-// src/engine/shapes.js): drawn as their silhouette and edges from any side, with their name; not picked or edited here. And
+// src/engine/shapes.js): drawn as their silhouette and edges from any side, with their name; picked and moved here (their p, in
+// their own frame), their sizes, place and turns typed in the bar, no handles. And
 // parts of the instrument off the light path ({type: 'part'}, its surfaces placed in the world): drawn faded, as the optics. A selected rectangle or line has a rotation handle (a round knob
 // off the middle of its lower edge, or beside a line's middle) that turns it about its centre; Shift turns in 15° steps.
+// The bar's 3D button makes a sketched shape 3D (Optics.sketchWire): a depth t along x (a box, a cylinder, a panel), its x, and
+// turns ry, rz out of the plane; drawn as a solid from any side. Turned out of the plane, it keeps only its rotation knob.
+// Shapes are drawn in the x view but picked and moved in any: the body in the plane facing the viewer (a shape made 3D also
+// along x), the handles in the shape's own plane (x = its x) while it isn't seen edge-on (SH.facing), as in the x view.
 const SH = {
+  /** Whether the shapes' own planes (x = const) face the viewer enough for their handles to be dragged in them. */
+  facing: () => side || Math.abs(viewDir()[0]) > 0.3,
+  /** The point under screen point e (an event, or [x, y]) in shape sh's own plane (x = its x): what its handles follow. */
+  onPlane: (sh, e) => {
+    if (side) return world(e);
+    const x0 = sh.x ?? 0;
+    const c = SH.centre(sh);
+    // two points on the line of sight (perspective too), then where it crosses the plane
+    const a = world(e, c);
+    const b = world(e, c.map((v, k) => v + 100 * viewDir()[k]));
+    const t = (x0 - a[0]) / (b[0] - a[0]);
+    return Number.isFinite(t) ? a.map((v, k) => v + t * (b[k] - v)) : a;
+  },
   /** A point at local (u along the width, v along the height) of a rectangle rotated by its angle about its centre. */
   at: (sh, u, v) => {
     const t = ((sh.a || 0) * Math.PI) / 180;
     const c = Math.cos(t);
     const s = Math.sin(t);
-    return [0, sh.y + u * s + v * c, sh.z + u * c - v * s];
+    return [sh.x ?? 0, sh.y + u * s + v * c, sh.z + u * c - v * s];
   },
+  /** Drawn as a solid (silhouette and edges): a script's box or cylinder, or a sketched shape made 3D. */
+  solid: sh => Optics.isSolid(sh) || Optics.is3(sh),
+  /** Turned out of the plane: its size isn't dragged in the x view. */
+  tilted: sh => Optics.is3(sh) && !!(sh.ry || sh.rz),
   outline: sh =>
+    Optics.is3(sh)
+      ? Optics.sketchWire(sh).pts
+      : Optics.isSolid(sh)
+        ? (SH.wire(sh)?.pts ?? [])
+        : SH.flat(sh),
+  /** Its outline on screen through proj (X, or a figure's M), { P, closed }: a solid's silhouette, else the outline. */
+  drawn: (sh, proj) => {
+    if (!SH.solid(sh)) return { P: SH.outline(sh).map(proj), closed: sh.type !== 'line' && !Optics.isPart(sh) };
+    const P = Optics.hull2(SH.outline(sh).map(proj));
+    return { P, closed: P.length > 2 };
+  },
+  /** A sketched shape's own outline in its plane (x = its x), as dragged in the x view. */
+  flat: sh =>
     Optics.isBeam(sh)
       ? [] // (light: not an outline to frame or measure)
       : Optics.isPart(sh)
       ? SH.partSurfaces(sh).flatMap(({ s, y0, y1 }) => Optics.profile(s, y0, y1))
-      : Optics.isSolid(sh)
-      ? (SH.wire(sh)?.pts ?? [])
       : sh.type === 'rect'
         ? [
             [-1, -1],
@@ -28,22 +61,32 @@ const SH = {
           ].map(([a, b]) => SH.at(sh, (a * sh.w) / 2, (b * sh.h) / 2))
         : sh.type === 'circle'
           ? Array.from({ length: 72 }, (_, i) => [
-              0,
+              sh.x ?? 0,
               sh.y + (sh.d / 2) * Math.sin((i * Math.PI) / 36),
               sh.z + (sh.d / 2) * Math.cos((i * Math.PI) / 36),
             ])
           : [
-              [0, sh.y, sh.z],
-              [0, sh.y2, sh.z2],
+              [sh.x ?? 0, sh.y, sh.z],
+              [sh.x ?? 0, sh.y2, sh.z2],
             ],
-  /** A solid (box, cylinder) in the configuration shown: { c, pts, edges } in the world, or null when it isn't shown. */
-  wire: sh => Optics.shapeWire(sh, sys.rows, S, sys.configs?.list?.[sys.configs.active]?.id ?? null),
+  /** A solid (box, cylinder; or a sketched shape made 3D) in the configuration shown: { c, pts, edges } in the world, or null
+   *  when it isn't shown. */
+  wire: sh =>
+    Optics.is3(sh)
+      ? Optics.sketchWire(sh)
+      : Optics.shapeWire(sh, sys.rows, S, sys.configs?.list?.[sys.configs.active]?.id ?? null),
   /** A part's surfaces in the configuration shown ({ s, y0, y1 }, world). */
   partSurfaces: sh => Optics.partSurfaces(sh, sys.configs?.list?.[sys.configs.active]?.id ?? null),
-  centre: sh => (sh.type === 'line' ? [0, (sh.y + sh.y2) / 2, (sh.z + sh.z2) / 2] : [0, sh.y, sh.z]),
+  centre: sh =>
+    Optics.isSolid(sh)
+      ? (SH.wire(sh)?.c ?? [0, 0, 0])
+      : sh.type === 'line'
+        ? [sh.x ?? 0, (sh.y + sh.y2) / 2, (sh.z + sh.z2) / 2]
+        : [sh.x ?? 0, sh.y, sh.z],
   /** The rotation knob (world): 22 px out from the middle of a rectangle's edge, or beside a line's middle, on the side lower
-   *  on the screen (the size labels sit on the upper side); null for a circle. */
+   *  on the screen (the size labels sit on the upper side); null for a circle, or when its plane is seen edge-on. */
   knob: sh => {
+    if (!SH.facing()) return null;
     const off = 22 / view.s;
     const low = (p, q) => (X(p)[1] >= X(q)[1] ? p : q);
     if (sh.type === 'rect') return low(SH.at(sh, 0, -sh.h / 2 - off), SH.at(sh, 0, sh.h / 2 + off));
@@ -52,24 +95,27 @@ const SH = {
     const [, cy, cz] = SH.centre(sh);
     const ny = (off * (sh.z2 - sh.z)) / L;
     const nz = (-off * (sh.y2 - sh.y)) / L;
-    return low([0, cy - ny, cz - nz], [0, cy + ny, cz + nz]);
+    const [cx] = SH.centre(sh);
+    return low([cx, cy - ny, cz - nz], [cx, cy + ny, cz + nz]);
   },
-  /** Drag handles: a rectangle's corners, a circle's rim or a line's ends, then the rotation knob (part 'rot'). */
+  /** Drag handles: a rectangle's corners, a circle's rim or a line's ends (none when turned out of the plane, or when its
+   *  plane is seen edge-on; a script's solid has none), then the rotation knob (part 'rot'). */
   handles: sh => [
-    ...(sh.type === 'circle' ? [[0, sh.y, sh.z + sh.d / 2]] : SH.outline(sh)),
+    ...(SH.tilted(sh) || !SH.facing() || Optics.isSolid(sh)
+      ? []
+      : sh.type === 'circle'
+        ? [[sh.x ?? 0, sh.y, sh.z + sh.d / 2]]
+        : SH.flat(sh)),
     ...(SH.knob(sh) ? [SH.knob(sh)] : []),
   ],
-  inside: (sh, [, y, z]) => {
-    if (sh.type === 'circle') return Math.hypot(z - sh.z, y - sh.y) <= sh.d / 2;
-    if (sh.type !== 'rect') return false;
-    const t = ((sh.a || 0) * Math.PI) / 180;
-    const dz = z - sh.z;
-    const dy = y - sh.y;
-    const u = dz * Math.cos(t) + dy * Math.sin(t);
-    const v = -dz * Math.sin(t) + dy * Math.cos(t);
-    return Math.abs(u) <= sh.w / 2 && Math.abs(v) <= sh.h / 2;
-  },
   name: { rect: 'Rectangle', circle: 'Circle', line: 'Line', box: 'Box', cylinder: 'Cylinder', part: 'Part', beam: 'Beam' },
+  /** A sketched shape made 3D, its sizes in one text: w × h × depth, Ø × depth, length × depth. */
+  dims: sh => {
+    const t = sh.t > 0 ? ` × ${nf(sh.t)}` : '';
+    if (sh.type === 'rect') return `${nf(sh.w)} × ${nf(sh.h)}${t} mm`;
+    if (sh.type === 'circle') return `Ø ${nf(sh.d)}${t} mm`;
+    return `${nf(shGet(sh, 'L'))}${t} mm`;
+  },
 };
 /** Another configuration's light (a `beam` shape), faded, as the cones are: each stretch filled between its stations (its
  *  cross-sections at the ends and between, so a focus between them narrows it), all in one fill (no darker overlaps). */
@@ -154,9 +200,7 @@ function drawShapes(g0, M, o, collect) {
   const texts = []; // each text: its spots to choose from, the usual one first ([p, align])
   const lab = (t, ...spots) =>
     texts.push({ t, spots: spots.map(s => (Array.isArray(s[0]) ? s : [s, 'center'])) });
-  const outlines = sys.shapes.map(sh =>
-    Optics.isSolid(sh) ? Optics.hull2(SH.outline(sh).map(M)) : SH.outline(sh).map(M),
-  );
+  const outlines = sys.shapes.map(sh => SH.drawn(sh, M).P);
   for (const sh of sys.shapes) if (Optics.isBeam(sh)) drawBeam(g, M, o, sh); // (another configuration's light: under the rest)
   for (const [n, sh] of sys.shapes.entries()) {
     const P = outlines[n];
@@ -173,24 +217,31 @@ function drawShapes(g0, M, o, collect) {
       }
       continue;
     }
-    if (Optics.isSolid(sh)) {
-      // a 3D envelope: its silhouette, filled, then its edges and its name (faded: as a part is)
-      if (P.length < 3) continue;
+    if (SH.solid(sh)) {
+      // a 3D envelope (or a sketched shape made 3D): its silhouette, filled, then its edges and its name or sizes (faded: as
+      // a part is). A 3D line without depth is just its edge.
+      const sk = Optics.is3(sh);
+      if (P.length < (sk ? 2 : 3)) continue;
       const gs = sh.faded && !collect ? fadePen(g, o.partAlpha ?? 0.45, null) : g;
-      gs.fill([P], {
-        color: roleFill(sh, o.shape),
-        stroke: roleLine(sh, o.shapeLine),
-        width: 0.7 * o.lw.optic,
-      });
+      if (P.length > 2)
+        gs.fill([P], {
+          color: roleFill(sh, o.shape),
+          stroke: roleLine(sh, o.shapeLine),
+          width: 0.7 * o.lw.optic,
+        });
       for (const [a, b] of SH.wire(sh).edges)
-        gs.line([M(a), M(b)], { color: roleLine(sh, o.shapeLine), width: 0.5 * o.lw.optic, alpha: 0.6 });
-      if (sh.name) {
+        gs.line([M(a), M(b)], {
+          color: roleLine(sh, o.shapeLine),
+          width: (P.length > 2 ? 0.5 : 0.8) * o.lw.optic,
+          alpha: P.length > 2 ? 0.6 : 1,
+        });
+      if (sk || sh.name) {
         const xs = P.map(p => p[0]);
         const ys = P.map(p => p[1]);
         const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
         const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
         lab(
-          sh.name,
+          sk ? SH.dims(sh) : sh.name,
           [cx, cy + 0.35 * fs],
           [cx, Math.min(...ys) - 0.4 * fs],
           [cx, Math.max(...ys) + 1.1 * fs],
@@ -284,7 +335,7 @@ function drawShapes(g0, M, o, collect) {
   const segsOf = (P, closed) =>
     (closed ? [...P, P[0]] : P).slice(1).map((q, k) => [(closed ? [...P, P[0]] : P)[k], q]);
   const shapeSegs = sys.shapes.flatMap((sh, n) =>
-    outlines[n].length > 1 ? segsOf(outlines[n], sh.type !== 'line' && !Optics.isPart(sh)) : [],
+    outlines[n].length > 1 ? segsOf(outlines[n], SH.drawn(sh, M).closed) : [],
   );
   const optSegs = o.place
     ? S.flatMap(s => segsOf((o.d3 ? [...(s.sl ?? []), ...rim3(s)] : s.prof).map(M), false))
@@ -325,15 +376,16 @@ function drawShapes(g0, M, o, collect) {
     else g.text(t, best[0], { size: fs, color: o.mute, font: o.font, align: best[1] });
   }
 }
-/** The shape under screen point (mx, my): the selected one's handles or inside, else any shape's outline (within 6 px). */
+/** The shape under screen point (mx, my), in any view: the selected one's handles or inside (its outline or silhouette as
+ *  drawn), else any shape's outline (within 6 px; a solid: any of its edges). Parts and beams aren't picked. */
 function pickShape(mx, my) {
-  const w = [0, (fy * (view.oy - my)) / view.s, (fz * (mx - view.ox)) / view.s];
   const sel = sys.shapes[shSel];
   if (sel) {
     const H = SH.handles(sel);
     const h = H.map(X).findIndex(([x, y]) => Math.hypot(x - mx, y - my) <= 7);
     if (h >= 0) return { k: shSel, part: SH.knob(sel) && h === H.length - 1 ? 'rot' : h };
-    if (SH.inside(sel, w)) return { k: shSel, part: 'body' };
+    const { P, closed } = SH.drawn(sel, X);
+    if (closed && inPoly(P, mx, my)) return { k: shSel, part: 'body' };
   }
   const seg = ([ax, ay], [bx, by]) => {
     const dx = bx - ax;
@@ -343,16 +395,26 @@ function pickShape(mx, my) {
   };
   for (let k = sys.shapes.length - 1; k >= 0; k--) {
     const sh = sys.shapes[k];
-    if (Optics.isSolid(sh) || Optics.isPart(sh) || Optics.isBeam(sh)) continue; // (scripts' envelopes, parts, beams: not edited here)
-    const P = SH.outline(sh).map(X);
-    const E = sh.type === 'line' ? P : [...P, P[0]];
+    if (Optics.isPart(sh) || Optics.isBeam(sh)) continue; // (parts, beams: not edited here)
+    const { P, closed } = SH.drawn(sh, X);
+    const E = closed ? [...P, P[0]] : P;
     if (E.some((p, i) => i && seg(E[i - 1], p) <= 6)) return { k, part: 'body' };
+    if (SH.solid(sh) && SH.wire(sh)?.edges.some(([a, b]) => seg(X(a), X(b)) <= 6)) return { k, part: 'body' };
   }
   return null;
 }
-/** Reshape during a drag from the shape as it was (sh0) with the pointer at world (z, y): 'new' (being drawn from o), 'body'
- *  (moved), or a handle index (a rectangle's corner against the opposite one, a circle's rim, a line's end). Shift: square, 15° steps. */
-function reshape(sh, d, z, y, shift) {
+/** Whether screen point (x, y) is inside polygon P (even–odd). */
+function inPoly(P, x, y) {
+  let c = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++)
+    if (P[i][1] > y !== P[j][1] > y && x < ((P[j][0] - P[i][0]) * (y - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) c = !c;
+  return c;
+}
+/** Reshape during a drag from the shape as it was (sh0) with the pointer at world p: 'new' (being drawn from o), 'body' (moved
+ *  by p − w0, p in the plane facing the viewer through w0; along x too when made 3D), or a handle index (a rectangle's corner
+ *  against the opposite one, a circle's rim, a line's end; p in its own plane). Shift: square, 15° steps. */
+function reshape(sh, d, p, shift) {
+  const [, y, z] = p;
   const snap = (z0, y0) => {
     if (!shift) return [z, y];
     const L = Math.hypot(z - z0, y - y0);
@@ -375,6 +437,11 @@ function reshape(sh, d, z, y, shift) {
     if (sh.type === 'rect') box(oz, oy);
     else if (sh.type === 'circle') sh.d = 2 * Math.hypot(z - oz, y - oy);
     else [sh.z2, sh.y2] = snap(oz, oy);
+  } else if (d.part === 'body' && Optics.isSolid(s0)) {
+    // a script's solid: its origin p moved in its own frame (the world, or where the axis meets its row)
+    const F = Optics.shapeFrame(s0, sys.rows, S);
+    const dw = p.map((v, k) => v - d.w0[k]);
+    if (F) sh.p = (s0.p ?? [0, 0, 0]).map((v, k) => v + Optics.dot([F.x, F.y, F.z][k], dw));
   } else if (d.part === 'body') {
     const dz = z - d.w0[2];
     const dy = y - d.w0[1];
@@ -382,6 +449,7 @@ function reshape(sh, d, z, y, shift) {
       sh,
       { z: s0.z + dz, y: s0.y + dy },
       sh.type === 'line' && { z2: s0.z2 + dz, y2: s0.y2 + dy },
+      Optics.is3(s0) && { x: (s0.x ?? 0) + p[0] - d.w0[0] },
     );
   } else if (d.part === 'rot') {
     // turn about the centre by the pointer's angle change
@@ -406,7 +474,7 @@ function reshape(sh, d, z, y, shift) {
     }
   } else if (sh.type === 'rect') {
     // a corner against the opposite one, in the rectangle's own frame
-    const [, oy2, oz2] = SH.outline(s0)[(d.part + 2) % 4];
+    const [, oy2, oz2] = SH.flat(s0)[(d.part + 2) % 4];
     const t = ((s0.a || 0) * Math.PI) / 180;
     const c = Math.cos(t);
     const sn = Math.sin(t);
@@ -472,8 +540,30 @@ const SHF = {
     ['y', 'y'],
   ],
 };
+/** A script's solid: its sizes, its origin p and turns rot (about its frame's x, then y, then z), in its own frame. */
+const SHFP = [
+  ['p.0', 'x', 'Origin x in its frame'],
+  ['p.1', 'y', 'Origin y in its frame'],
+  ['p.2', 'z', 'Origin z in its frame'],
+  ['rot.0', 'turn x °', 'Turn about its frame’s x (first)'],
+  ['rot.1', 'turn y °', 'Then about y'],
+  ['rot.2', 'turn z °', 'Then about z'],
+];
+SHF.box = [['size.0', 'size x'], ['size.1', 'y'], ['size.2', 'z'], ...SHFP];
+SHF.cylinder = [['d', 'Ø'], ['L', 'length', 'Along its own z'], ...SHFP];
+/** A shape made 3D adds: its depth along x, its x, and turns out of the plane (about its own height, then width, axis). */
+const SHF3 = [
+  ['t', 'depth', 'Depth along x (0: a face)'],
+  ['x', 'x', 'Centre x'],
+  ['ry', 'tilt y °', 'Turn about its own height axis (y), out of the plane'],
+  ['rz', 'tilt z °', 'Then about its own width axis (z), out of the plane'],
+];
 const shGet = (sh, k) =>
-  k === 'L'
+  k.includes('.')
+    ? (sh[k.split('.')[0]]?.[+k.split('.')[1]] ?? 0) // (a solid's size.i, p.i, rot.i)
+    : k === 'L' && sh.type === 'cylinder'
+      ? sh.L
+      : k === 'L'
     ? Math.hypot(sh.z2 - sh.z, sh.y2 - sh.y)
     : k === 'a'
       ? sh.type === 'line'
@@ -489,8 +579,30 @@ function shSet(sh, k, v) {
     else sh[k] = v;
     return Object.assign(sh, { z2: sh.z + L * Math.cos(a), y2: sh.y + L * Math.sin(a) });
   }
-  if (['w', 'h', 'd'].includes(k) && !(v > 0)) return;
+  if (['w', 'h', 'd', 'L'].includes(k) && !(v > 0)) return;
+  if (k === 't' && !(v >= 0)) return;
+  if (k.includes('.')) {
+    const [a, i] = k.split('.');
+    if (a === 'size' && !(v > 0)) return;
+    sh[a] = Object.assign([0, 0, 0], sh[a]);
+    sh[a][+i] = v;
+    return;
+  }
   sh[k] = v;
+}
+/** Make a sketched shape 3D (a depth as its smaller size, or a quarter of a line's length) or flat again. */
+function toggle3(sh) {
+  commit();
+  if (Optics.is3(sh)) for (const k of ['t', 'x', 'ry', 'rz']) delete sh[k];
+  else
+    Object.assign(sh, {
+      t: +(sh.type === 'rect' ? Math.min(sh.w, sh.h) : sh.type === 'circle' ? sh.d / 2 : shGet(sh, 'L') / 4).toPrecision(2),
+      x: 0,
+      ry: 0,
+      rz: 0,
+    });
+  update();
+  commit();
 }
 function syncShapeBar() {
   const bar = $('shapeBar');
@@ -500,16 +612,25 @@ function syncShapeBar() {
     bar.dataset.k = '';
     return;
   }
-  if (bar.hidden || bar.dataset.k !== `${shSel}${sh.type}`) {
-    bar.dataset.k = `${shSel}${sh.type}`;
+  const d3 = Optics.is3(sh);
+  const solid = Optics.isSolid(sh); // (a script's: no 3D button)
+  if (bar.hidden || bar.dataset.k !== `${shSel}${sh.type}${d3}`) {
+    bar.dataset.k = `${shSel}${sh.type}${d3}`;
+    const tip = [sh.name, sh.at && `in the frame where the axis meets ${sh.at.row} (${sh.at.frame ?? 'out'})`]
+      .filter(Boolean)
+      .join(' · ')
+      .replace(/[&"<]/g, c => `&#${c.charCodeAt(0)};`);
     bar.innerHTML =
-      `<b>${SH.name[sh.type]}</b>` +
-      SHF[sh.type]
+      `<b${tip ? ` title="${tip}"` : ''}>${SH.name[sh.type]}</b>` +
+      [...SHF[sh.type], ...(d3 ? SHF3 : [])]
         .map(
-          ([k, l]) =>
-            `<label>${l} <input data-p="${k}" inputmode="decimal" aria-label="${SH.name[sh.type]} ${l}"></label>`,
+          ([k, l, tip]) =>
+            `<label${tip ? ` title="${tip}"` : ''}>${l} <input data-p="${k}" inputmode="decimal" aria-label="${SH.name[sh.type]} ${l}"></label>`,
         )
         .join('') +
+      (solid
+        ? ''
+        : `<button class="d3" data-d3 aria-pressed="${d3}" title="${d3 ? 'Make it flat again' : 'Extend it along x: a depth, and turns out of the plane'}">3D</button>`) +
       `<button class="popX" data-x aria-label="Delete the shape" title="Delete (Del)">×</button>`;
   }
   bar.hidden = false;
@@ -526,6 +647,7 @@ $('shapeBar').oninput = e => {
 };
 $('shapeBar').onclick = e => {
   if (e.target.closest('[data-x]')) deleteShape();
+  else if (e.target.closest('[data-d3]') && sys.shapes[shSel]) toggle3(sys.shapes[shSel]);
 };
 $('shapeBar').onkeydown = e => {
   if (e.key === 'Enter') e.target.blur();

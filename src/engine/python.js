@@ -3,7 +3,7 @@
 (function enginePython(Optics) {
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(enginePython)); // (extensions' worker rebuilds the engine from these)
   ('use strict');
-  const { carry, cross, build, is3D, start } = Optics;
+  const { carry, cross, build, is3D, start, pAffine, pAdd, pMul, zernOf } = Optics;
 
   /** Python scripts that rebuild the system in batoid (lib 'batoid') or optiland (lib 'optiland'), with every surface placed
    *  absolutely: vertex (0, y, z) in this tool's frame (pupil at the origin, the axis starting along +z), its axis tilted
@@ -43,11 +43,79 @@
       const where = three
         ? `${vec(s.V)}, (${[0, 1, 2].map(r => vec([ex[r], s.ey[r], s.ez[r]])).join(', ')})`
         : `${py(s.V[1])}, ${py(s.V[2])}, ${py(Math.atan2(-s.ez[1], s.ez[2]))}`;
-      return `    (${JSON.stringify(uniq(s.name || 'S' + (i + 1)))}, "${kind}", ${where}, ${py(s.c ? 1 / s.c : 0)}, ${py(s.k)}, ${py(s.nIn)}, ${py(s.nOut)}),`;
+      return `    (${JSON.stringify(uniq(s.name || 'S' + (i + 1)))}, "${kind}", ${where}, ${py(s.c ? 1 / s.c : 0)}, ${py(s.k)}, ${py(Optics.nOf(s, true))}, ${py(Optics.nOf(s))}),`;
     });
     // optiland counts a grating's order along the surface's −y (reflective) or +y (transmissive), as traced against it
     const gratings = S.flatMap((s, i) =>
       s.gk ? [`${i}: (${py(1e3 / s.lines)}, ${s.order ?? 1}, ${py(((s.groove || 0) * Math.PI) / 180)})`] : [],
+    );
+    // freeforms: as monomials xⁱ yʲ about the vertex (mm; optiland's polynomial surface, the even terms folded in), or as
+    // Zernikes about it (batoid's Zernike, added to the conic with its terms), over the radius from the vertex past the edge
+    // of the freeform's own
+    // (a freeform in the tangent frame, which neither has: refitted in its parent's, two orders past its own; see ffParent)
+    Optics.ffReach(S, rows[0].ap, fields);
+    for (const s of S) if (s.F?.tan) s.F = Optics.ffParent(s);
+    const free = S.flatMap((s, i) => (s.F ? [[i, s]] : []));
+    for (const [i, s] of free) {
+      const who = s.name || 'S' + (i + 1);
+      if (s.tor)
+        throw Error(`${who}: a freeform on a toroid can't be exported for ${lib} (export it for Zemax)`);
+      if (s.A?.some((a, p) => a && p % 2))
+        throw Error(`${who}: a freeform with odd asphere terms can't be exported for ${lib}`);
+    }
+    const about = (s, Rn) =>
+      pAffine(s.F.P, [Rn / s.F.Rn, 0, -s.F.x0 / s.F.Rn], [0, Rn / s.F.Rn, -s.F.y0 / s.F.Rn]);
+    const mono = s => {
+      let P = about(s, 1);
+      for (let p = 2; p < (s.A?.length ?? 0); p += 2)
+        if (s.A[p]) {
+          let q = [[1]];
+          for (let k = 0; k < p / 2; k++) q = pMul(q, [[0, 0, 1], [0], [1]]);
+          P = pAdd(P, q, s.A[p]);
+        }
+      return P;
+    };
+    if (lib === 'optiland')
+      for (const [i, s] of free)
+        if (mono(s).some((r, a) => a % 2 && r.some(v => Math.abs(v) > 1e-15)))
+          throw Error(
+            `${s.name || 'S' + (i + 1)}: its freeform has terms odd in x, which take the light out of the y–z plane: export it for batoid or Zemax`,
+          );
+    const freeform = free.map(
+      ([i, s]) =>
+        `${i}: [${mono(s)
+          .map(r => `[${r.map(v => (v ? py(v) : '0.0')).join(', ')}]`)
+          .join(', ')}]`,
+    );
+    const zernike = free.map(([i, s]) => {
+      const Rn = s.F.Rn + Math.hypot(s.F.x0, s.F.y0);
+      return `${i}: (${py(Rn)}, [${zernOf(about(s, Rn))
+        .map(v => (v ? py(v) : '0.0'))
+        .join(', ')}])`;
+    });
+    // aspheres as optiland takes them: even (every power even) from r², else odd from r (a freeform's even ones: folded in)
+    const oddA = s => !s.tor && s.A?.some((a, p) => a && p % 2);
+    const pa = a => (a ? py(a) : '0.0');
+    const asph = S.flatMap((s, i) =>
+      s.A && !s.tor && !oddA(s) && !(lib === 'optiland' && s.F)
+        ? [
+            `${i}: [${s.A.filter((_, p) => p && p % 2 === 0)
+              .map(pa)
+              .join(', ')}]`,
+          ]
+        : [],
+    );
+    const odd = S.flatMap((s, i) => (oddA(s) ? [`${i}: [${s.A.slice(1).map(pa).join(', ')}]`] : []));
+    // toroids (as optiland's, Zemax's): radius of rotation (inf: none), and the y–z curve's y², y⁴, … terms
+    const torus = S.flatMap((s, i) =>
+      s.tor
+        ? [
+            `${i}: (${s.cx ? py(1 / s.cx) : 'np.inf'}, [${(s.A ?? [])
+              .filter((_, p) => p && p % 2 === 0)
+              .map(pa)
+              .join(', ')}])`,
+          ]
+        : [],
     );
     const beam = rows[0].R || 0;
     const doc =
@@ -96,10 +164,50 @@ ${
 GRATINGS = {${gratings.join(', ')}}
 `
     : ''
-}`;
+}${
+      asph.length
+        ? `
+# even aspheres, by their place in SURFACES: sag terms for r², r⁴, r⁶, … added to the conic's (in the surface's own frame)
+ASPH = {${asph.join(', ')}}
+`
+        : ''
+    }${
+      odd.length
+        ? `
+# odd (extended) aspheres, by their place in SURFACES: sag terms for r, r², r³, … added to the conic's
+ODD = {${odd.join(', ')}}
+`
+        : ''
+    }${
+      torus.length
+        ? `
+# toroids, by their place in SURFACES: the radius of rotation about an axis parallel to the surface's y (R and k are the
+# y–z curve's), and that curve's sag terms for y², y⁴, …
+TORUS = {${torus.join(', ')}}
+`
+        : ''
+    }${
+      free.length
+        ? lib === 'optiland'
+          ? `
+# freeforms, by their place in SURFACES: C[i][j], the sag term for x^i y^j (mm, about the vertex, in the surface's own
+# frame) added to the conic's (with its even asphere terms in it)
+FREEFORM = {${freeform.join(', ')}}
+`
+          : `
+# freeforms, by their place in SURFACES: (R_outer, coefficients) of Zernike Standard (Noll) terms about the vertex, over
+# radius R_outer, in the surface's own frame, added to its conic (and asphere terms); coefficient 0 unused
+ZERNIKE = {${zernike.join(', ')}}
+`
+        : ''
+    }`;
     const batoid = `
 
-def surface(R, k):
+def surface(R, k, coefs=None):
+    if coefs:
+        if coefs[0]:
+            raise NotImplementedError("batoid's Asphere has no r² term")
+        return batoid.Asphere(R, k, coefs[1:])  # (batoid's start at r⁴)
     if R == 0:
         return batoid.Plane()
     if k == -1:
@@ -112,8 +220,27 @@ def surface(R, k):
 def build():
     """The system as a batoid CompoundOptic, traced in the order listed."""
     items = []
-    for name, kind, ${three ? 'V, ROT' : 'y, z, rx'}, R, k, n1, n2 in SURFACES:
-        kw = dict(name=name, surface=surface(R, k), coordSys=batoid.CoordSys(${three ? 'origin=list(V), rot=np.array(ROT)' : 'origin=[0.0, y, z], rot=batoid.RotX(rx)'}),
+    for i, (name, kind, ${three ? 'V, ROT' : 'y, z, rx'}, R, k, n1, n2) in enumerate(SURFACES):${
+      odd.length
+        ? `
+        if i in ODD:
+            raise NotImplementedError(f"{name}: batoid has no odd asphere (export for optiland instead)")`
+        : ''
+    }${
+      torus.length
+        ? `
+        if i in TORUS:
+            raise NotImplementedError(f"{name}: batoid has no toroid (export for optiland instead)")`
+        : ''
+    }
+        surf = surface(R, k${asph.length ? ', ASPH.get(i)' : ''})${
+          free.length
+            ? `
+        if i in ZERNIKE:
+            surf = batoid.Sum([surf, batoid.Zernike(ZERNIKE[i][1], R_outer=ZERNIKE[i][0])])`
+            : ''
+        }
+        kw = dict(name=name, surface=surf, coordSys=batoid.CoordSys(${three ? 'origin=list(V), rot=np.array(ROT)' : 'origin=[0.0, y, z], rot=batoid.RotX(rx)'}),
                   inMedium=batoid.ConstMedium(n1), outMedium=batoid.ConstMedium(n2))
         items.append({"mirror": batoid.Mirror, "image": batoid.Detector}.get(kind, batoid.RefractiveInterface)(**kw))
     return batoid.CompoundOptic(items=items, name=NAME, inMedium=batoid.ConstMedium(SURFACES[0][${three ? -2 : 7}]), outMedium=batoid.ConstMedium(SURFACES[-1][${three ? -1 : 8}]))
@@ -167,6 +294,31 @@ def build():
         if i - 2 in GRATINGS:
             period, order, groove = GRATINGS[i - 2]
             kw.update(surface_type="grating", grating_period=period, grating_order=order, groove_orientation_angle=groove)`
+                : ''
+            }${
+              asph.length
+                ? `
+        if i - 2 in ASPH:
+            kw.update(surface_type="even_asphere", coefficients=ASPH[i - 2])`
+                : ''
+            }${
+              odd.length
+                ? `
+        if i - 2 in ODD:
+            kw.update(surface_type="odd_asphere", coefficients=ODD[i - 2])`
+                : ''
+            }${
+              torus.length
+                ? `
+        if i - 2 in TORUS:
+            Rx, coefs = TORUS[i - 2]
+            kw.update(surface_type="toroidal", radius_x=Rx, radius_y=kw.pop("radius", np.inf), toroidal_coeffs_poly_y=coefs)`
+                : ''
+            }${
+              free.length
+                ? `
+        if i - 2 in FREEFORM:
+            kw.update(surface_type="polynomial", coefficients=FREEFORM[i - 2])`
                 : ''
             }
         op.surfaces.add(**kw)

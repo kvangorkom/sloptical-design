@@ -6,8 +6,11 @@ function loadPreset(name) {
     handle: null,
     saved: null,
     path: null,
+    diskHash: null,
+    vdirty: false,
   });
   idb.del(doc.id);
+  setVersions(null); // (another design now: none of the last one's versions)
   load(PRESETS[name]);
   file.base = JSON.stringify(sys);
   update();

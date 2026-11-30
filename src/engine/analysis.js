@@ -5,12 +5,32 @@
   ('use strict');
   const { add, cross, dot, toL, unit, angleAt, foci, sag, bundle, start, trace } = Optics;
 
-  /** Centroid and RMS radius of 2D points. */
-  function spot(pts) {
-    const m = pts.length;
-    const cx = pts.reduce((s, p) => s + p[0], 0) / m;
-    const cy = pts.reduce((s, p) => s + p[1], 0) / m;
-    return { cx, cy, rms: Math.sqrt(pts.reduce((s, p) => s + (p[0] - cx) ** 2 + (p[1] - cy) ** 2, 0) / m) };
+  /** Centroid and RMS radius of 2D points, and the RMS spreads in x and y (rms² = rx² + ry²); with weights w (one a
+   *  point), their weighted means. */
+  function spot(pts, w) {
+    const W = w ? w.reduce((s, v) => s + v, 0) : pts.length;
+    const mean = f => pts.reduce((s, p, k) => s + (w ? w[k] : 1) * f(p), 0) / W;
+    const cx = mean(p => p[0]);
+    const cy = mean(p => p[1]);
+    const rx = Math.sqrt(mean(p => (p[0] - cx) ** 2));
+    const ry = Math.sqrt(mean(p => (p[1] - cy) ** 2));
+    return { cx, cy, rms: Math.hypot(rx, ry), rx, ry };
+  }
+
+  /** The spot of field f through surfaces S by Gaussian quadrature over the pupil (gaussPupil, radius a): on takes each
+   *  ray's states ([start, ...after each surface]) to its point ([x, y, …]) or null. → spot() weighted, with pts and w
+   *  (the points and their weights) and n; null when a ray doesn't get there (the quadrature is then no longer exact for
+   *  what does: the caller measures its grid instead). */
+  function quadSpot(S, f, a, on, rings = 6) {
+    const Q = Optics.gaussPupil(a, rings);
+    const pts = [];
+    for (const [x, y] of Q) {
+      const p = on([start(x, y, f, S.beam), ...trace(S, x, y, f)]);
+      if (!p) return null;
+      pts.push(p);
+    }
+    const w = Q.map(q => q[2]);
+    return { ...spot(pts, w), pts, w, n: pts.length };
   }
 
   /** Numerical aperture of a ray bundle with directions `us` in index n: n·sin(largest angle to the mean direction).
@@ -284,10 +304,12 @@
 
   /** Whether curved mirror i (0-based) images perfectly (null when it isn't a curved mirror): one of its foci sits on the focus of
    *  the beam arriving at it (it then images that point on its other focus, at infinity for a paraboloid), or, in a collimated
-   *  beam, it is a paraboloid whose axis is parallel to the beam. Geometry only; locks don't matter. */
+   *  beam, it is a paraboloid whose axis is parallel to the beam. Geometry only; locks don't matter. Asphere terms, a toroid or a
+   *  freeform: never. */
   function stigmatic(S, i, tol = 1e-7) {
     const s = S[i];
     if (!s?.mirror || !s.c) return null;
+    if (s.A || s.tor || s.F) return false;
     const fin = inFocus(S, i);
     if (fin) {
       const L = Math.hypot(...add(fin, s.P, -1)) + Math.abs(1 / s.c);
@@ -507,9 +529,10 @@
     return out;
   }
 
-  // ── Wavelengths. A refracting row's n is its index at the primary wavelength λ0; an optional Abbe number (row.abbe, at
-  // the d line: (n_d − 1)/(n_F − n_C)) sets how it changes with wavelength, by a two-term Cauchy law n = A + B/λ². Rows without
-  // one don't disperse. (A sketch's model: real glass catalogues fit several terms.) A grating (row.lines) disperses too.
+  // ── Wavelengths. A refracting row's n is its index at the primary wavelength λ0; how it changes with wavelength is set
+  // by the row's Sellmeier terms (row.sell, a catalogue glass's or crystal's: see sellN) if it has them, else by an Abbe
+  // number (row.abbe, at the d line: (n_d − 1)/(n_F − n_C)) through a two-term Cauchy law n = A + B/λ². Rows with neither
+  // don't disperse. A grating (row.lines) disperses too.
   const LF = 0.4861327; // µm: the F, d and C lines
   const LD = 0.5875618;
   const LC = 0.6562725;
@@ -518,21 +541,38 @@
     !abbe || n === 1 || lam === lam0
       ? n
       : n + ((n - 1) / abbe / (LF ** -2 - LC ** -2)) * (lam ** -2 - lam0 ** -2);
-  /** Whether any row disperses (has an Abbe number after a refracting surface into glass). */
+  /** Index at lam (µm) by Sellmeier terms c = [B1, C1, B2, C2, …]: n² = 1 + Σ B λ² / (λ² − C), C in µm² (OpticStudio's
+   *  Sellmeier 1, the form glass catalogues give). */
+  const sellN = (c, lam) =>
+    Math.sqrt(1 + c.reduce((s, B, i) => (i % 2 ? s : s + (B * lam * lam) / (lam * lam - c[i + 1])), 0));
+  /** Index at lam of a medium with index n at lam0: moved as its Sellmeier terms sell move it (exact when n is theirs at
+   *  lam0; an edited n keeps the glass's dispersion), else by its Abbe number (nAt). */
+  const nLam = (n, abbe, sell, lam, lam0) =>
+    sell && n !== 1 && lam !== lam0 ? n + sellN(sell, lam) - sellN(sell, lam0) : nAt(n, abbe, lam, lam0);
+  /** Whether any row disperses (has Sellmeier terms or an Abbe number after a refracting surface into glass). */
   const dispersive = rows =>
-    rows.some((r, i) => i && (r.lines || (r.type !== 'mirror' && r.abbe && r.n !== 1)));
+    rows.some((r, i) => i && (r.lines || (r.type !== 'mirror' && (r.abbe || r.sell) && r.n !== 1)));
   /** Surfaces S (built at lam0, which sets where everything is) with the indices at wavelength lam: a ray traced through these
    *  takes the path that wavelength takes through the same optics. */
   function atWavelength(S, rows, lam, lam0) {
     if (lam === lam0 || !dispersive(rows)) return S;
     let nIn = S[0]?.nIn ?? 1; // (each surface's index before it too: a double pass goes back into it)
+    let xIn = null; // (and the crystal before it: see hit in trace.js)
     const out = S.map((s, i) => {
       const r = rows[i + 1];
       const g = s.gk && { lam }; // (a grating diffracts by the wavelength)
-      if (s.mirror) return g ? { ...s, ...g } : s; // (a plain mirror is the same surface)
-      const n = r.abbe ? nAt(r.n, r.abbe, lam, lam0) : s.n;
-      const q = n === s.n && nIn === s.nIn && !g ? s : { ...s, n, nIn, ...g };
+      if (s.mirror) {
+        const x = xIn && xIn !== s.xIn && { xIn, xOut: xIn };
+        return g || x ? { ...s, ...g, ...x } : s; // (a plain mirror is the same surface)
+      }
+      const n = r.abbe || r.sell ? nLam(r.n, r.abbe, r.sell, lam, lam0) : s.n;
+      // a crystal: both its indices at this wavelength (the ordinary one by its own terms or Abbe number)
+      const xOut = s.xOut && { ...s.xOut, ne: n, no: nLam(r.no, r.abbeO, r.sellO, lam, lam0) };
+      const same = n === s.n && nIn === s.nIn && !g && !xOut && !s.xIn;
+      const q = same ? s : { ...s, n, nIn, ...g, xIn: xIn ?? s.xIn, xOut: xOut ?? s.xOut };
+      if (xOut) q.no = xOut.no;
       nIn = n;
+      xIn = xOut ?? null;
       return q;
     });
     return Object.assign(out, { beam: S.beam, ap: S.ap, dp: S.dp });
@@ -558,7 +598,585 @@
     );
   }
 
+  /** Rays on demand, as extensions trace them (their ctx.trace and ctx.plane): through rows' optics at the primary
+   *  wavelength, or at any other λ (µm) through the same optics (atWavelength, each kept once made). A field is a number (y)
+   *  or a pair [x, y].
+   *  trace(f, px, py, lam?, i?): the ray from pupil point (px, py), its state at the start and after each surface it
+   *    reaches ({ p, u, n, L, loc }; loc: where it hit that surface, in its own x, y); with i, only the state after surface
+   *    i (null if lost before).
+   *  plane(j, s, f, px, py, lam?): the ray on the plane s mm along axis segment j (0: pupil to the first surface; k: after
+   *    surface k − 1), across the axis: { x, y, dx, dy, dz, index, L }, direction cosines in the plane's own x, y axes (as
+   *    toPlane measures positions); null if lost before it. */
+  function rayAccess(rows) {
+    const S = Optics.build(rows);
+    const AX = [{ p: [0, 0, 0], u: [0, 0, 1] }, ...S.map(s => ({ p: s.P, u: s.uOut }))];
+    const lam0 = rows[0].lam ?? 0.55; // (as build: what the optics are placed by)
+    const at = new Map();
+    const Sl = l => {
+      if (l == null || l === lam0) return S;
+      if (!at.has(l)) at.set(l, atWavelength(S, rows, l, lam0));
+      return at.get(l);
+    };
+    const ray = (f, px, py, l) => [start(px, py, f, S.beam), ...trace(Sl(l), px, py, f)];
+    const state = q => q && { p: q.p, u: q.u, n: q.n, L: q.L, loc: q.loc ?? null };
+    return {
+      S,
+      /** spots(j, s, lams, fields, n, i?, opt?): spotsVsLam's spots on the plane s mm along segment j (as plane()), or with
+       *  i on surface i itself (its own x, y), for the pupil grid n across; with directions, so opt.diff can be had. */
+      spots: (j, s, lams, fields, n, i = null, opt = {}) => {
+        const u = AX[j].u;
+        const Q = add(AX[j].p, u, s);
+        const F = axesAcross(u);
+        const nd = (q, d) => [...d.map(v => v * Math.abs(q.n))];
+        const on =
+          i == null
+            ? r => {
+                if (!(r.length > j)) return null;
+                const [q] = toPlane([r[j]], Q, u, F);
+                return [...q.xy, ...nd(q, acrossAxes(q.u, u, F))];
+              }
+            : r => {
+                const h = r[i + 1];
+                return h?.loc ? [h.loc[0], h.loc[1], ...nd(h, toL(S[i], h.u).slice(0, 2))] : null;
+              };
+        return spotsVsLam(S, rows, lams, fields, rows[0].ap, n, on, lam0, opt);
+      },
+      trace: (f, px, py, l, i) => {
+        const r = ray(f, px, py, l);
+        return i == null ? r.map(state) : (state(r[i + 1]) ?? null);
+      },
+      plane: (j, s, f, px, py, l) => {
+        const r = ray(f, px, py, l);
+        if (!(j >= 0 && r.length > j)) return null;
+        const u = AX[j].u;
+        const [ex, ey] = axesAcross(u) ?? [
+          [1, 0, 0],
+          [0, u[2], -u[1]],
+        ];
+        const [q] = toPlane([r[j]], add(AX[j].p, u, s), u);
+        return {
+          x: q.xy[0],
+          y: q.xy[1],
+          dx: dot(q.u, ex),
+          dy: dot(q.u, ey),
+          dz: dot(q.u, u),
+          index: q.n,
+          L: q.L,
+        };
+      },
+    };
+  }
+
+  /** A vector v (a ray's direction, say) in the x, y axes of the plane across u, as toPlane measures positions there. */
+  const acrossAxes = (v, u, F = axesAcross(u)) =>
+    F ? [dot(v, F[0]), dot(v, F[1])] : [v[0], dot(v, [0, u[2], -u[1]])];
+
+  /** A Gaussian of σ sb (in bins) convolved with n values of a, at a[o + k·st] (k < n): in place. */
+  function smooth(a, o, n, st, sb) {
+    const m = Math.ceil(4 * sb);
+    const k = Array.from({ length: 2 * m + 1 }, (_, t) => Math.exp(-0.5 * ((t - m) / sb) ** 2));
+    const v = Array.from({ length: n }, (_, b) => a[o + b * st]);
+    for (let b = 0; b < n; b++) {
+      let s = 0;
+      for (let t = Math.max(0, b - m); t <= Math.min(n - 1, b + m); t++) s += v[t] * k[t - b + m];
+      a[o + b * st] = s;
+    }
+  }
+  const SIG = 2 * Math.sqrt(2 * Math.LN2); // FWHM / σ of a Gaussian
+  /** Kernel density bandwidth for evenly spread rays: two thirds of Silverman's rule (in d dimensions: σ n^(−1/(d+4)),
+   *  1.06 σ n^(−1/5) in one), σ the smaller of the spread and the interquartile range's (an outlier doesn't widen it). */
+  function bandwidth(u, d = 1) {
+    const m = u.reduce((a, v) => a + v, 0) / u.length;
+    const sd = Math.sqrt(u.reduce((a, v) => a + (v - m) ** 2, 0) / u.length);
+    const w = [...u].sort((a, b) => a - b);
+    const q = p => {
+      const x = p * (w.length - 1);
+      const i = Math.floor(x);
+      return w[i] + (x - i) * (w[Math.min(i + 1, w.length - 1)] - w[i]);
+    };
+    const s = Math.min(sd, (q(0.75) - q(0.25)) / 1.349) || sd;
+    return (d === 1 ? 0.6 : 2 / 3) * s * u.length ** (-1 / (d + 4));
+  }
+  /** Full width at half maximum of the profile of 1D positions u (equal weights; a line spread function) convolved with a
+   *  Gaussian of σ sk (mm): between its outermost half-maximum crossings, interpolated linearly. Binned at most 2000
+   *  across: a spread much wider than the kernel is resolved to 1/2000 of itself. 0 without a kernel. */
+  function fwhm1(u, sk) {
+    if (!(sk > 0)) return 0;
+    const lo = Math.min(...u) - 4 * sk;
+    const hi = Math.max(...u) + 4 * sk;
+    const h = Math.max((hi - lo) / 2000, sk / 16);
+    const nb = Math.ceil((hi - lo) / h) + 1;
+    const a = new Float64Array(nb);
+    for (const v of u) a[Math.min(nb - 1, Math.floor((v - lo) / h))]++;
+    smooth(a, 0, nb, 1, sk / h);
+    const half = Math.max(...a) / 2;
+    let i = 0;
+    let j = nb - 1;
+    while (a[i] < half) i++;
+    while (a[j] < half) j--;
+    const x = b => lo + (b + 0.5) * h;
+    const left = i === 0 ? x(i) : x(i - 1) + ((half - a[i - 1]) / (a[i] - a[i - 1])) * h;
+    const right = j === nb - 1 ? x(j) : x(j) + ((a[j] - half) / (a[j] - a[j + 1])) * h;
+    return right - left;
+  }
+  /** fwhm1's measure without its bins: the outermost half-maximum crossings of the exact kernel density Σ exp(−(t − u)²/2s²)
+   *  (its peak by Newton on f′, the crossings by Newton kept inside the grid cell that brackets them, step ≤ s/2), each to
+   *  machine precision, so it is smooth in u: what an optimizer's finite differences need (fwhm1's bins make it jump as a
+   *  ray crosses one). 0 without a kernel. */
+  function fwhmKDE(u, s) {
+    if (!(s > 0) || !u.length) return 0;
+    const q = 1 / (s * s);
+    const f = t => {
+      let a = 0;
+      for (const v of u) a += Math.exp(-0.5 * (t - v) ** 2 * q);
+      return a;
+    };
+    const fd = t => {
+      let [a, b, c] = [0, 0, 0];
+      for (const v of u) {
+        const x = t - v;
+        const e = Math.exp(-0.5 * x * x * q);
+        a += e;
+        b -= x * q * e;
+        c += (x * x * q - 1) * q * e;
+      }
+      return [a, b, c];
+    };
+    const lo = Math.min(...u) - 4 * s;
+    const hi = Math.max(...u) + 4 * s;
+    const m = Math.ceil((hi - lo) / (s / 2));
+    const h = (hi - lo) / m;
+    const g = Array.from({ length: m + 1 }, (_, i) => f(lo + i * h));
+    const k = g.indexOf(Math.max(...g));
+    let tp = lo + k * h;
+    for (let it = 0; it < 60; it++) {
+      const [, f1, f2] = fd(tp);
+      const tn = tp - f1 / f2;
+      if (!(f2 < 0) || !(Math.abs(tn - (lo + k * h)) < h)) break; // (stays in the cells either side)
+      const done = Math.abs(tn - tp) <= 1e-15 * (Math.abs(tp) + s);
+      tp = tn;
+      if (done) break;
+    }
+    const half = Math.max(f(tp), g[k]) / 2;
+    const root = (a, b) => {
+      let up = f(a) < half; // (rising from a to b)
+      let t = (a + b) / 2;
+      for (let it = 0; it < 200; it++) {
+        const [F, F1] = fd(t);
+        if (F < half === up) a = t;
+        else b = t;
+        let tn = t - (F - half) / F1;
+        if (!(tn > a && tn < b)) tn = (a + b) / 2;
+        const done = Math.abs(tn - t) <= 1e-15 * (Math.abs(t) + s) || b - a <= 1e-15 * (Math.abs(t) + s);
+        t = tn;
+        if (done) break;
+      }
+      return t;
+    };
+    const i = g.findIndex(v => v >= half);
+    let j = m;
+    while (g[j] < half) j--;
+    const left = i > 0 ? root(lo + (i - 1) * h, lo + i * h) : lo;
+    const right = j < m ? root(lo + j * h, lo + (j + 1) * h) : hi;
+    return right - left;
+  }
+  /** The FWHM of a spot (2D points) convolved with a Gaussian of σ sx, sy (mm) along x, y: the diameter of the circle as
+   *  large as the area where it is above half its peak (a round Gaussian's FWHM; an elliptical one's, the geometric mean of
+   *  its two). Binned at most 128 across each way. 0 without a kernel. */
+  function fwhm2(pts, sx, sy) {
+    if (!(sx > 0 && sy > 0)) return 0;
+    const ax = k => {
+      const s = k ? sy : sx;
+      const lo = Math.min(...pts.map(p => p[k])) - 4 * s;
+      const hi = Math.max(...pts.map(p => p[k])) + 4 * s;
+      const h = Math.max((hi - lo) / 128, s / 4);
+      return { lo, h, n: Math.ceil((hi - lo) / h) + 1, s };
+    };
+    const [X, Y] = [ax(0), ax(1)];
+    const a = new Float64Array(X.n * Y.n);
+    for (const p of pts)
+      a[
+        Math.min(Y.n - 1, Math.floor((p[1] - Y.lo) / Y.h)) * X.n +
+          Math.min(X.n - 1, Math.floor((p[0] - X.lo) / X.h))
+      ]++;
+    for (let r = 0; r < Y.n; r++) smooth(a, r * X.n, X.n, 1, X.s / X.h);
+    for (let c = 0; c < X.n; c++) smooth(a, c, Y.n, X.n, Y.s / Y.h);
+    let top = 0;
+    for (const v of a) if (v > top) top = v;
+    let m = 0;
+    for (const v of a) if (v >= top / 2) m++;
+    return 2 * Math.sqrt((m * X.h * Y.h) / Math.PI);
+  }
+  /** The diffraction-limited widths taken with the geometric ones: a uniformly filled round pupil's line spread function,
+   *  FWHM 0.5008 λ/NA (along one direction, NA the beam's along it), and its Airy core, FWHM 0.5145 λ/NA; each convolved
+   *  as the Gaussian of the same FWHM. (A perfect grating spectrograph then reaches R ≈ m N, the grating's own limit.) */
+  const DIFF_LINE = 0.5008;
+  const DIFF_SPOT = 0.5145;
+
+  /** Spot sizes against wavelength: at each λ (µm) of lams, for each field, the pupil grid (radius a, n × n) traced through
+   *  the same optics at that wavelength (atWavelength; the optics placed by lam0) and measured where `on` takes each ray
+   *  (its states, [start, ...after each surface], → a point [x, y], or null where it doesn't get there; [x, y, dx, dy] to
+   *  give its optical direction cosines too, n times the direction's components along x and y, which diffraction needs):
+   *  spot() of the points (centroid, RMS radius, RMS spreads in x and y) and how many there were, or null with fewer than
+   *  two. The centroid and RMS sizes (and re) are by Gaussian quadrature (quadSpot: exact, quad true) when its rays all get
+   *  there, else the grid's; the profiles are always the grid's. Options:
+   *    disp: the linear dispersion D (mm/µm, [x, y]: how far the chief ray's point walks per µm, from λ ± 10⁻⁴ λ; the grid's
+   *      centroid where the chief ray is lost), its direction e and the RMS spread along it, re;
+   *    fwhm: the full widths at half maximum to measure from the spot's own profile (not from its RMS): 'x', 'y', 'e' (the
+   *      line spread function along x, y, the dispersion) and 'r' (the round spot's, fwhm2) → fw { x, y, e, r }. The rays'
+   *      scatter is smoothed by a kernel density estimate's bandwidth (rays evenly spread over the pupil: a uniformly
+   *      filled defocused line, FWHM √3 ρ, comes out about 1% wide);
+   *    diff: with diffraction (needs the directions): each profile also convolved with its diffraction-limited spread
+   *      (DIFF_LINE, DIFF_SPOT), for NA the beam's along that direction (half the spread of the optical direction cosines);
+   *      wd the diffraction widths alone, fg the 1D ones without diffraction. With directions, na: the NAs. */
+  function spotsVsLam(S, rows, lams, fields, a, n, on, lam0 = rows[0].lam ?? 0.55, opt = {}) {
+    const pts = Optics.grid(a, n);
+    const ws = opt.fwhm ?? [];
+    const go = (Sl, f) =>
+      pts.map(([x, y]) => on([start(x, y, f, S.beam), ...trace(Sl, x, y, f)])).filter(Boolean);
+    return lams.map(l => {
+      const Sl = atWavelength(S, rows, l, lam0);
+      const Sd = opt.disp && [-1, 1].map(k => atWavelength(S, rows, l * (1 + k * 1e-4), lam0));
+      return fields.map(f => {
+        const xy = go(Sl, f);
+        if (xy.length < 2) return null;
+        // the sizes by Gaussian quadrature when its rays all get there (exact), else the grid's; profiles from the grid
+        const q = quadSpot(Sl, f, a, on);
+        const sp = { ...spot(xy), n: xy.length };
+        if (q) Object.assign(sp, { cx: q.cx, cy: q.cy, rms: q.rms, rx: q.rx, ry: q.ry, quad: true });
+        const [qp, qw] = q ? [q.pts, q.w] : [xy, xy.map(() => 1)];
+        let e = null;
+        if (opt.disp) {
+          const c = Sd.map(Sk => {
+            const p = on([start(0, 0, f, S.beam), ...trace(Sk, 0, 0, f)]);
+            if (p) return p;
+            const q = go(Sk, f);
+            return q.length && [spot(q).cx, spot(q).cy];
+          });
+          if (c.every(Boolean)) {
+            sp.D = [0, 1].map(k => (c[1][k] - c[0][k]) / (2e-4 * l));
+            const m = Math.hypot(...sp.D);
+            if (m > 1e-9) {
+              e = sp.D.map(v => v / m);
+              sp.e = e;
+              sp.re = Math.sqrt(
+                qp.reduce((s, p, k) => s + qw[k] * ((p[0] - sp.cx) * e[0] + (p[1] - sp.cy) * e[1]) ** 2, 0) /
+                  qw.reduce((s, v) => s + v, 0),
+              );
+            }
+          }
+        }
+        if (!ws.length) return sp;
+        const along = { x: [1, 0], y: [0, 1], e };
+        const dirs = xy.every(p => p.length > 3); // (the NAs: with directions; diffraction: asked for too)
+        const diff = opt.diff && dirs;
+        const naOf = v => {
+          const c = xy.map(p => p[2] * v[0] + p[3] * v[1]);
+          return (Math.max(...c) - Math.min(...c)) / 2;
+        };
+        const lmm = l * 1e-3;
+        sp.fw = {};
+        if (dirs) sp.na = {};
+        if (diff) [sp.wd, sp.fg] = [{}, {}];
+        for (const w of ws) {
+          if (w === 'r') {
+            const bx = bandwidth(
+              xy.map(p => p[0]),
+              2,
+            );
+            const by = bandwidth(
+              xy.map(p => p[1]),
+              2,
+            );
+            let [dx, dy] = [0, 0];
+            if (dirs) [sp.na.x, sp.na.y] = [naOf([1, 0]), naOf([0, 1])];
+            if (diff) {
+              [dx, dy] = [sp.na.x, sp.na.y].map(v => (v > 0 ? (DIFF_SPOT * lmm) / v : 0));
+              sp.wd.r = Math.sqrt(dx * dy);
+            }
+            sp.fw.r = fwhm2(xy, Math.hypot(bx, dx / SIG), Math.hypot(by, dy / SIG));
+            continue;
+          }
+          const v = along[w];
+          if (!v) continue;
+          const u = xy.map(p => p[0] * v[0] + p[1] * v[1]);
+          const bw = bandwidth(u);
+          let d = 0;
+          if (dirs) sp.na[w] = naOf(v);
+          if (diff) {
+            d = sp.na[w] > 0 ? (DIFF_LINE * lmm) / sp.na[w] : 0;
+            sp.wd[w] = d;
+            sp.fg[w] = fwhm1(u, bw);
+          }
+          sp.fw[w] = fwhm1(u, Math.hypot(bw, d / SIG));
+        }
+        return sp;
+      });
+    });
+  }
+
+  // ── Surface sag and aspheric departure ─────────────────────────────────────────────────────────────────────────────
+  // As OpticStudio's Surface Sag (map and cross-sections, with a best-fit sphere removed) and CODE V's aspheric departure
+  // (from a best-fit sphere, or through the vertex and edge): the surface sampled over its clear aperture, in its own frame
+  // (x, and y about the segment centre, as a hit's loc; sag along the parent's axis). Departures are taken normal to the
+  // reference, + where the surface lies further along the local z. References:
+  //   bfs    the sphere of least RMS departure, free in radius and placement (an off-axis segment's own, not its parent's)
+  //   edge   the sphere tangent at the aperture centre through its rim (the mean of the rim's curvatures from the centre: on
+  //          axis, CODE V's vertex-and-edge sphere)
+  //   para   the paraboloid of least RMS departure, free in vertex radius and pose: an off-axis parabola for a segment
+  //   oap    the conic of least RMS departure, free in vertex radius, conic constant and pose: the best-fit off-axis conic
+  //          (what a freeform departs from as made: the manufacturing number)
+  //   base   the surface's own conic (R, k) without its terms or toroidal sweep: what the terms add
+  //   ff     the surface without its freeform: the freeform alone (its sag, along the parent's axis)
+
+  /** Rotate v about axis vector w by |w| radians (Rodrigues). */
+  const spin = (v, w) => {
+    const a = Math.hypot(...w);
+    if (!a) return v;
+    const k = w.map(x => x / a);
+    const [c, s] = [Math.cos(a), Math.sin(a)];
+    return add(
+      add(
+        v.map(x => x * c),
+        cross(k, v),
+        s,
+      ),
+      k,
+      dot(k, v) * (1 - c),
+    );
+  };
+  /** Solve the small system A x = b (Gaussian elimination, partial pivoting). */
+  function solveN(A, b) {
+    const m = b.length;
+    const M = A.map((r, i) => [...r, b[i]]);
+    for (let i = 0; i < m; i++) {
+      let p = i;
+      for (let r = i + 1; r < m; r++) if (Math.abs(M[r][i]) > Math.abs(M[p][i])) p = r;
+      [M[i], M[p]] = [M[p], M[i]];
+      for (let r = 0; r < m; r++)
+        if (r !== i && M[i][i]) {
+          const f = M[r][i] / M[i][i];
+          for (let c = i; c <= m; c++) M[r][c] -= f * M[i][c];
+        }
+    }
+    return M.map((r, i) => r[m] / r[i]);
+  }
+  /** Levenberg–Marquardt: θ minimising Σ res(θ)² from θ0, forward differences of steps h. */
+  function levmar(res, θ0, h, iters = 80) {
+    let θ = θ0.slice();
+    let r = res(θ);
+    const ss = v => v.reduce((a, x) => a + x * x, 0);
+    let E = ss(r);
+    let lam = 1e-3;
+    for (let it = 0; it < iters && E > 0; it++) {
+      const J = h.map((hk, k) => {
+        const t = θ.slice();
+        t[k] += hk;
+        return res(t).map((v, i) => (v - r[i]) / hk);
+      });
+      const A = J.map(a => J.map(b => a.reduce((s, x, i) => s + x * b[i], 0)));
+      const g = J.map(a => a.reduce((s, x, i) => s + x * r[i], 0));
+      let ok = false;
+      for (let tries = 0; tries < 12 && !ok; tries++) {
+        const d = solveN(
+          A.map((row, i) => row.map((v, j) => v + (i === j ? lam * (v || 1e-30) : 0))),
+          g.map(v => -v),
+        );
+        const θn = θ.map((v, k) => v + d[k]);
+        const rn = res(θn);
+        const En = ss(rn);
+        if (En < E) {
+          ok = true;
+          const done = E - En < 1e-9 * E;
+          [θ, r, E] = [θn, rn, En];
+          lam = Math.max(lam / 4, 1e-12);
+          if (done) return θ;
+        } else lam *= 6;
+      }
+      if (!ok) break;
+    }
+    return θ;
+  }
+  /** Normal departure of local point p from the conic (curvature κ, constant k) whose vertex is O, axes X, Y, Z. */
+  function offConic(p, { O, X, Y, Z, κ, k }) {
+    const v = add(p, O, -1);
+    const [x, y, z] = [dot(v, X), dot(v, Y), dot(v, Z)];
+    const r2 = x * x + y * y;
+    const sl = 2 * Optics.dsag(κ, k, r2) * Math.sqrt(r2);
+    return (z - sag(κ, k, r2)) / Math.sqrt(1 + sl * sl);
+  }
+
+  /** Sag and aspheric departure of built surface s over an aperture: { ap, apX } (a radius, or half-widths apX × ap) about
+   *  `at` ([x, y] in loc coordinates; default its centre), from reference `ref` ('bfs', 'edge', 'para', 'oap', 'base', 'ff'; see above),
+   *  on an n × n grid ('oap': k too, fit.k; 'ff': the freeform alone, its sag). Returns { u, v (the grid's loc x and y, from `at`), sag, dep (n rows of n: z − z(centre), departure;
+   *  NaN off the aperture), cuts { x, y: { t, sag, dep } } (through the centre), fit (the reference: R; a paraboloid's oad,
+   *  its axis's distance from the centre, and tilt, its axis's angle to the parent's, deg; a best-fit sphere's centre, off
+   *  the centre's normal), pv, rms (departure, about its mean), slope (the largest departure gradient, rad), sagPV }; null
+   *  for a segment placed by its normal angle or a paraxial lens. */
+  function sagMap(s, { ap, apX = 0, at = [0, 0], ref = 'bfs', n = 65 } = {}) {
+    if (s.seg || s.para || !(ap > 0)) return null;
+    const rect = apX > 0;
+    const [hx, hy] = rect ? [apX, ap] : [ap, ap];
+    const inside = (u, v) =>
+      rect ? Math.abs(u) <= hx && Math.abs(v) <= hy : u * u + v * v <= ap * ap * (1 + 1e-12);
+    const pt = (u, v) => {
+      const x = at[0] + u;
+      const y = s.d + at[1] + v;
+      return [x, y, Optics.sagXY(s, x, y)];
+    };
+    const P0 = pt(0, 0);
+    const [zx, zy] = Optics.slopeXY(s, P0[0], P0[1]);
+    const N0 = unit([-zx, -zy, 1]);
+    // the tangent frame at the centre: the local frame turned by the least rotation taking its z to the normal there
+    const turn = (a, b) => {
+      const w = cross(a, b);
+      const sn = Math.hypot(...w);
+      return sn ? w.map(v => (v / sn) * Math.atan2(sn, dot(a, b))) : [0, 0, 0];
+    };
+    const w0 = turn([0, 0, 1], N0);
+    const X0 = spin([1, 0, 0], w0);
+    const Y0 = spin([0, 1, 0], w0);
+    const fromT = q =>
+      add(
+        add(
+          X0.map(v => v * q[0]),
+          Y0,
+          q[1],
+        ),
+        N0,
+        q[2],
+      ); // tangent coordinates → local
+    const grid = m => Array.from({ length: m }, (_, i) => -1 + (2 * i) / (m - 1));
+    const samples = m =>
+      grid(m).flatMap(b => grid(m).flatMap(a => (inside(a * hx, b * hy) ? [pt(a * hx, b * hy)] : [])));
+    const rimPts = rect
+      ? grid(17).flatMap(t => [pt(t * hx, -hy), pt(t * hx, hy), pt(-hx, t * hy), pt(hx, t * hy)])
+      : Array.from({ length: 72 }, (_, i) =>
+          pt(ap * Math.cos((i * Math.PI) / 36), ap * Math.sin((i * Math.PI) / 36)),
+        );
+    // the sphere tangent at the centre through the rim: κ = 2h / |p − P0|² for each rim point, averaged
+    const κE =
+      rimPts.reduce((a, p) => {
+        const d = add(p, P0, -1);
+        return a + (2 * dot(d, N0)) / dot(d, d);
+      }, 0) / rimPts.length;
+    const H = Math.max(hx, hy);
+    // A sphere, θ = [κ, piston, αx, αy]: tangent at the centre, turned about it by α (about X0, Y0), moved along N0.
+    // A paraboloid, θ = [κ, hx, hy, piston, αx, αy]: its point (hx, hy) (off its axis; the azimuth clocks it) put on the
+    // centre (moved along N0) with its normal there along N0 turned by α, by the least rotation. So each parameter is its
+    // own shape (power; astigmatism and coma; tilt; piston), as rigid tilts and sideways moves of a paraboloid are not.
+    const sphere = θ => {
+      const w = add(
+        X0.map(x => x * θ[2]),
+        Y0,
+        θ[3],
+      );
+      return { O: add(P0, N0, θ[1]), X: spin(X0, w), Y: spin(Y0, w), Z: spin(N0, w), κ: θ[0], k: 0 };
+    };
+    // (an off-axis conic, θ[6] its k: the same with the conic's own sag and normal at (hx, hy))
+    const paraboloid = ([κ, hx, hy, pz, ax, ay, k = -1]) => {
+      const r2 = hx * hx + hy * hy;
+      const sl = 2 * Optics.dsag(κ, k, r2);
+      const Q = [hx, hy, k === -1 ? (κ * r2) / 2 : sag(κ, k, r2)];
+      const w = turn(unit([-sl * hx, -sl * hy, 1]), spin([0, 0, 1], [ax, ay, 0]));
+      const [X, Y, Z] = [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ].map(e => fromT(spin(e, w)));
+      const O = add(add(add(add(P0, N0, pz), X, -Q[0]), Y, -Q[1]), Z, -Q[2]);
+      return { O, X, Y, Z, κ, k };
+    };
+    const parentF = { O: [0, 0, 0], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
+    let R; // the reference: a conic posed in the local frame
+    const fit = {};
+    if (ref === 'ff') {
+      R = null; // (the freeform's own sag: see depAt)
+    } else if (ref === 'base') {
+      R = { ...parentF, κ: s.c, k: s.k };
+      fit.R = s.c ? 1 / s.c : Infinity;
+      fit.k = s.k;
+    } else if (ref === 'edge') {
+      R = sphere([κE, 0, 0, 0]);
+      fit.R = κE ? 1 / κE : Infinity;
+    } else {
+      const oap = ref === 'oap';
+      const para = ref === 'para' || oap;
+      const pose = para ? paraboloid : sphere;
+      // from the surface's own parent (where the centre lies on it) or the sphere through the rim; fitted on a coarse grid,
+      // then on the grid reported on (so its RMS there is the least). An off-axis conic from the paraboloid that fits best.
+      let θ0 = para ? [s.c, P0[0], P0[1], 0, 0, 0] : [κE, 0, 0, 0];
+      let h = para
+        ? [1e-6 / (H * H), 1e-6, 1e-6, 1e-7, 1e-7 / H, 1e-7 / H]
+        : [1e-6 / (H * H), 1e-7, 1e-7 / H, 1e-7 / H];
+      if (oap) {
+        const res0 = F => t => F.map(p => offConic(p, pose(t))).map(v => (isFinite(v) ? v : 1e3));
+        θ0 = [...levmar(res0(samples(Math.min(n, 25))), θ0, h), -1];
+        h = [...h, 1e-4];
+      }
+      const res = F => t => F.map(p => offConic(p, pose(t))).map(v => (isFinite(v) ? v : 1e3));
+      const θ = levmar(res(samples(n)), levmar(res(samples(Math.min(n, 25))), θ0, h), h, 8);
+      R = pose(θ);
+      fit.R = θ[0] ? 1 / θ[0] : Infinity;
+      if (oap) fit.k = θ[6];
+      if (para) {
+        const v = add(P0, R.O, -1);
+        fit.oad = Math.hypot(dot(v, R.X), dot(v, R.Y));
+        fit.tilt = (Math.acos(Math.min(1, Math.abs(R.Z[2]))) * 180) / Math.PI;
+      } else if (isFinite(fit.R)) {
+        const C = add(R.O, R.Z, fit.R);
+        const d = add(C, P0, -1);
+        fit.centre = [dot(d, X0), dot(d, Y0)];
+      }
+    }
+    const depAt = R ? p => offConic(p, R) : p => Optics.ffAt(s, p[0], p[1])[0];
+    const u = grid(n).map(a => a * hx);
+    const v = grid(n).map(b => b * hy);
+    const sagG = v.map(y => u.map(x => (inside(x, y) ? pt(x, y)[2] - P0[2] : NaN)));
+    const depG = v.map(y => u.map(x => (inside(x, y) ? depAt(pt(x, y)) : NaN)));
+    const vals = depG.flat().filter(Number.isFinite);
+    const mean = vals.reduce((a, x) => a + x, 0) / vals.length;
+    const sv = sagG.flat().filter(Number.isFinite);
+    let slope = 0;
+    for (let j = 1; j < n - 1; j++)
+      for (let i = 1; i < n - 1; i++) {
+        const [a, b, c, d] = [depG[j][i - 1], depG[j][i + 1], depG[j - 1][i], depG[j + 1][i]];
+        if ([a, b, c, d].every(Number.isFinite))
+          slope = Math.max(
+            slope,
+            Math.hypot((b - a) / (u[i + 1] - u[i - 1]), (d - c) / (v[j + 1] - v[j - 1])),
+          );
+      }
+    const cut = (m, along) => {
+      const t = grid(m).map(a => a * (along ? hy : hx));
+      const ps = t.map(q => (along ? pt(0, q) : pt(q, 0)));
+      return { t, sag: ps.map(p => p[2] - P0[2]), dep: ps.map(depAt) };
+    };
+    return {
+      u,
+      v,
+      sag: sagG,
+      dep: depG,
+      cuts: { x: cut(129, 0), y: cut(129, 1) },
+      fit,
+      pv: Math.max(...vals) - Math.min(...vals),
+      rms: Math.sqrt(vals.reduce((a, x) => a + (x - mean) ** 2, 0) / vals.length),
+      slope,
+      sagPV: Math.max(...sv) - Math.min(...sv),
+      ref,
+    };
+  }
+
   Object.assign(Optics, {
+    sagMap,
+    quadSpot,
+    spotsVsLam,
+    fwhm1,
+    fwhm2,
+    fwhmKDE,
+    bandwidth,
+    acrossAxes,
+    rayAccess,
     partsFrom,
     spot,
     na,
@@ -581,6 +1199,8 @@
     conjugates,
     axisFrames,
     nAt,
+    sellN,
+    nLam,
     dispersive,
     atWavelength,
     LINES: { F: LF, d: LD, C: LC },

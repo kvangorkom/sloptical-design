@@ -220,12 +220,12 @@ function setBeam(R) {
   P.R = R;
   $('fields').value = sys.fields.map(fstr).join(', ');
 }
-const setVal = (r, k, v) =>
-  r === sys.rows[0] && k === 'R'
-    ? setBeam(v)
-    : (k === 'tiltY' || k === 'clock' || k === 'abbe') && !v
-      ? delete r[k]
-      : (r[k] = v); // (no 3D keys at 0: planar designs stay as they were)
+function setVal(r, k, v) {
+  if (r === sys.rows[0] && k === 'R') return setBeam(v);
+  if (k === 'abbe') (delete r.sell, delete r.glass); // (a typed Abbe number makes a catalogue glass a model one; a typed n keeps its terms)
+  if ((k === 'tiltY' || k === 'clock' || k === 'abbe') && !v) delete r[k];
+  else r[k] = v; // (no 3D keys at 0: planar designs stay as they were)
+}
 // S: surfaces; AX[j]: start point and direction of axis segment j (pupil → S1 is j = 0; segment j ends on S[j]);
 // T / B: per field, ray-state arrays [start, ...after each surface] for the drawn fan / the N×N pupil grid; C: cone outlines.
 let AOIc = []; // per surface: the chief rays' angles of incidence (chiefAOI)
@@ -290,32 +290,41 @@ function showBeam() {
   $('lambda').value = (sys.lambdas ?? [sys.lambda]).join(', ');
 }
 
+/** Design o (as a file holds it) complete, as load() takes it in: defaults for what it leaves out (the display ones as in
+ *  `was`, the design open before), every row's fields, older saves' pivots. A copy; o is untouched. */
+function asLoaded(o, was) {
+  const s = {
+    lambda: 0.55,
+    airy: true,
+    fields: [0],
+    rays: 9,
+    grid: 21,
+    view: was?.view ?? 'cones', // (beams as cones unless the design says rays)
+    full: was?.full ?? true,
+    aoi: was?.aoi ?? false,
+    shapes: [],
+    watch: [],
+    ...structuredClone(o),
+  };
+  delete s.versions; // (a file's saved versions are its file's, never the design's: files.js)
+  const full = rows => rows.map((r, i) => (i ? { ...DEF, ...r } : { R: 0, ...r }));
+  s.rows = full(s.rows); // view survives preset loads
+  if (s.configs) s.configs.rows = full(s.configs.rows); // (every configuration's rows complete too)
+  s.rows.forEach(r => {
+    if (r.pivot !== undefined && typeof r.pivot !== 'object') r.pivot = { at: r.pivot, ref: 0 };
+  }); // older saves
+  return s;
+}
 function load(o, keepView) {
   if (sys) {
     hideLock();
     hideJog();
   }
   good = null; // popovers belong to the system being replaced (close them while it is still whole); a new baseline for the guard
-  sys = {
-    lambda: 0.55,
-    airy: true,
-    fields: [0],
-    rays: 9,
-    grid: 21,
-    view: sys?.view ?? 'cones', // (beams as cones unless the design says rays)
-    full: sys?.full ?? true,
-    aoi: sys?.aoi ?? false,
-    shapes: [],
-    watch: [],
-    ...structuredClone(o),
-  };
+  sys = asLoaded(o, sys);
   if (!keepView || !sys.shapes[shSel]) selectShape(null);
-  const full = rows => rows.map((r, i) => (i ? { ...DEF, ...r } : { R: 0, ...r }));
-  sys.rows = full(sys.rows); // view survives preset loads
-  if (sys.configs) sys.configs.rows = full(sys.configs.rows); // (every configuration's rows complete too)
-  sys.rows.forEach(r => {
-    if (r.pivot !== undefined && typeof r.pivot !== 'object') r.pivot = { at: r.pivot, ref: 0 };
-  }); // older saves
+  // fixed hardware placed afresh on opening (what a save holds of it is derived, and may be an older placement's)
+  if (!hist.lock) Optics.replaceConfigs(sys);
   beamIn();
   showBeam();
   $('rays').value = sys.rays;
@@ -353,7 +362,7 @@ function load(o, keepView) {
 function layout() {
   const a = sys.rows[0].ap;
   const bundle = (pts, f) =>
-    pts.map(([x, y]) => [Optics.start(x, y, f, S.beam), ...Optics.trace(S, x, y, f)]);
+    pts.map(([x, y]) => clipped(S, [Optics.start(x, y, f, S.beam), ...Optics.trace(S, x, y, f)])); // (a lost ray marked where it stops)
   S = Optics.build(sys.rows);
   AX = [{ p: [0, 0, 0], u: [0, 0, 1] }, ...S.map(s => ({ p: s.P, u: s.uOut }))];
   T = sys.fields.map(f => bundle(Optics.fan(a, sys.rays), f));
@@ -374,7 +383,8 @@ function layout() {
       [lo, hi] = [c - r, c + r];
     } // which can lie across the meridian
     const m = Math.max(0.05 * (hi - lo), a / 20);
-    [s.y0, s.y1] = s.ap ? [-s.ap, s.ap] : ys.length ? [lo - m, hi + m] : [-a / 20, a / 20];
+    const ay = s.apAt?.[1] ?? 0; // (an aperture off the segment centre)
+    [s.y0, s.y1] = s.ap ? [ay - s.ap, ay + s.ap] : ys.length ? [lo - m, hi + m] : [-a / 20, a / 20];
     if (s.ball) [s.y0, s.y1] = [-0.999 / Math.abs(s.c), 0.999 / Math.abs(s.c)]; // (a caliball: the whole ball, whatever meets it)
     s.prof = Optics.profile(s, s.y0, s.y1);
   });
@@ -386,7 +396,7 @@ function layout() {
       ? sys.lambdas.slice(1).map(l => {
           const Sl = Optics.atWavelength(S, sys.rows, l, sys.lambda);
           const bl = (pts, f) =>
-            pts.map(([x, y]) => [Optics.start(x, y, f, S.beam), ...Optics.trace(Sl, x, y, f)]);
+            pts.map(([x, y]) => clipped(Sl, [Optics.start(x, y, f, S.beam), ...Optics.trace(Sl, x, y, f)]));
           const [Tl, Bl] = [Optics.fan(a, sys.rays), Optics.grid(a, sys.grid)].map(p =>
             sys.fields.map(f => bl(p, f)),
           );
@@ -428,9 +438,9 @@ function withLayout(L, fn) {
     ({ rows: sys.rows, S, AX, T, B, BW, C, CJ, AOIc, AXB, TB, BB } = keep);
   }
 }
-const layoutOf = rows => {
+const layoutOf = (rows, own) => {
   const keep = [sys.fields, sys.lambda, sys.lambdas];
-  if ((rows[0].fields ?? sys.fields).length === sys.fields.length) beamIn(rows[0]); // (its own beam, field for field)
+  if (own || (rows[0].fields ?? sys.fields).length === sys.fields.length) beamIn(rows[0]); // (its own beam, field for field; own: always)
   try {
     return withLayout({ rows, S, AX, T, B, BW, C, CJ, AOIc }, () => {
       layout();
@@ -453,7 +463,9 @@ function update() {
     beamOut();
     const pre = sys.rows.map(ownVals);
     stig3D();
-    fails = Optics.applySolves(sys.rows);
+    stigEdited();
+    const carry = stigCarry(); // (Stigmatic: the optics after the one edited stay in the room, or follow its image)
+    fails = carry ? carry() : Optics.applySolves(sys.rows);
     guard(pre);
     if (sys.configs) {
       Optics.writeBack(sys); // the edit, into the configuration(s) it belongs to
@@ -501,9 +513,16 @@ function update() {
  *  settle) when there are any. Values are in the watch window (W), which shows only what is asked for. */
 function quickLook() {
   const lost = sys.fields
-    .map((f, j) => [f, 1 - B[j].filter(r => r.length > S.length).length / B[j].length])
-    .filter(([, l]) => l > 0)
-    .map(([f, l]) => `${fl(f)}: ${Math.round(100 * l)}% of rays lost`);
+    .map((f, j) => [f, B[j].filter(r => r.length <= S.length), B[j].length])
+    .filter(([, L]) => L.length)
+    .map(([f, L, n]) => {
+      const at = new Map(); // where they are lost: the surfaces that stop them, the most first
+      L.forEach(r => at.set(r.length - 1, (at.get(r.length - 1) ?? 0) + 1));
+      const who = [...at]
+        .sort((p, q) => q[1] - p[1])
+        .map(([i]) => label(i) + (S[i]?.unmet ? ' (some miss its freeform)' : '')); // (S[i].unmet: rays the trace couldn't land on it)
+      return `${fl(f)}: ${Math.max(1, Math.round((100 * L.length) / n))}% of rays lost at ${who.slice(0, 2).join(', ')}${who.length > 2 ? ', …' : ''}`;
+    });
   const solves = sys.rows.flatMap((r, ri) =>
     Object.keys(r.solve ?? {}).map(k => `${label(ri - 1)} ${ALLCOLS.find(c => c[0] === k)[1]}`),
   );
@@ -514,9 +533,16 @@ function quickLook() {
       f =>
         `${label(parseInt(f) - 1)}: pinned foci can’t be held by varying ${(sys.rows[parseInt(f)].lock.vary ?? []).map(vname).join(', ') || 'nothing'}`,
     );
+  const unplaced = sys.configs?.fixed
+    ? Optics.unplaced(sys, sys.configs.active).map(id => {
+        const ri = sys.rows.findIndex(r => r.id === id);
+        return `${label(ri - 1)}: this configuration’s light misses it where the configuration placing it has it (it follows its own beam here)`;
+      })
+    : [];
   const warn = [
     ...lost,
     ...held,
+    ...unplaced,
     ...(solves.length > 1 && fails.has('fight')
       ? [
           `${solves.length} solves and locks active (${solves.join(', ')}) don’t settle: they run in row order and fight`,

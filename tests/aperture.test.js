@@ -109,10 +109,16 @@ describe('rectangular aperture', () => {
     }
   });
 
-  test('Zemax: an aperture the beam is not centred on is left out, with a note', () => {
+  test('Zemax: an aperture the beam is not centred on keeps its own centre (apAt)', () => {
     const im = O.fromZemax(file(['PARM 2 3']));
     const p = im.rows.find(r => r.name === 'Plate');
-    assert.deepEqual([p.ap, p.apX], [0, undefined]);
-    assert.ok(im.warnings.includes('Plate: its rectangular aperture is not centred on the beam; left out'));
+    assert.deepEqual([p.ap, p.apX, p.apAt], [2, 5, [0, 3]]);
+    assert.ok(!im.warnings.some(w => /aperture/.test(w)), im.warnings.join('; '));
+    const rows = full(im.rows);
+    assert.deepEqual(
+      [passes(rows, 0, 0), passes(rows, 0, 1.1), passes(rows, 0, 0.9), passes(rows, 0, 4.9), passes(rows, 4.9, 3)],
+      [false, true, false, true, true],
+      'it spans 1 to 5 mm up the beam',
+    );
   });
 });

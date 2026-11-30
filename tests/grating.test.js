@@ -62,6 +62,37 @@ describe('grating', () => {
     near(u[1], 0, 1e-12);
   });
 
+  test('turning the grooves moves nothing but the light: the grating stays put, its dispersion turns with them', () => {
+    const S0 = O.build(rows({}, 15));
+    for (const groove of [-30, 25, 90, 180]) {
+      const S = O.build(rows({ groove }, 15));
+      for (const k of ['V', 'P', 'ez', 'ey']) near(Math.hypot(...O.add(S[0][k], S0[0][k], -1)), 0, 1e-12, `${k}, ${groove}°`);
+      // along the surface, the light gains order · λ · lines across the turned rulings: (−sin, cos)(groove) in its frame
+      const d = [0, 1].map(k => out(S)[k] - out(S0)[k] + (k ? 0.3 : 0));
+      near(d[0], -0.3 * sin(groove), 1e-12, `x, ${groove}°`);
+      near(d[1], 0.3 * Math.cos(groove * rd), 1e-12, `y, ${groove}°`);
+    }
+  });
+
+  test('Zemax: a groove turn is written as the grating’s frame turned about its axis, and read back as the same turn', () => {
+    for (const o of [{ groove: 30 }, { groove: -70, tiltY: 5 }, { groove: 30, order: -1 }]) {
+      const r = [...rows(o).slice(0, 2), mirror({ tilt: 5, R: -300, t: 80 }), surf()];
+      for (const txt of [O.zemax(r, { lambda: lam }), O.zemaxConfigs([{ rows: r }], { lambda: lam }).text]) {
+        const im = O.fromZemax(txt, { plane: '3d' });
+        const B = O.build(full(im.rows));
+        O.build(r).forEach((s, i) => near(Math.hypot(...O.add(s.P, B[i].P, -1)), 0, 1e-8, `surface ${i + 1}`));
+        for (const l of [0.4, 0.6]) {
+          const at = (S, rr) => O.trace(O.atWavelength(S, rr, l, lam), 1, 2, 0).at(-1).p;
+          near(Math.hypot(...O.add(at(O.build(r), r), at(B, full(im.rows)), -1)), 0, 1e-8, `λ ${l}`);
+        }
+      }
+    }
+    // the grating last: its turn still written (a 3D file), though nothing after it shows it
+    const txt = O.zemax(rows({ groove: 40 }).slice(0, 2), { lambda: lam });
+    const g = O.fromZemax(txt, { plane: '3d' }).rows.find(x => x.lines);
+    near((g.groove ?? 0) + (g.clock ?? 0), 40, 1e-9, 'turned 40°');
+  });
+
   test('a collimated beam leaves collimated, its wavefront flat (the grooves’ path is counted)', () => {
     const S = O.build(rows());
     near(rmsWFE(O.wavefrontIn(S, O.bundle(S, 5, 11, 0))), 0, 1e-9);
@@ -220,7 +251,10 @@ describe('Zemax import: a spectropolarimeter’s surfaces', () => {
 
   test('birefringent surfaces: the ordinary or extraordinary index by mode, each polarisation a configuration', () => {
     const im = O.fromZemax(wollaston());
-    assert.ok(!im.warnings.some(w => /BIRE|MGF2|crystal/.test(w)), im.warnings.join('; '));
+    assert.ok(
+      !im.warnings.some(w => /BIRE|MGF2|crystal/.test(w) && !/not in this tool/.test(w)),
+      im.warnings.join('; '),
+    );
     const rows = k => O.configRows({ configs: im.configs }, k);
     const n = (k, name) => rows(k).find(r => r.name === name).n;
     near(n(0, 'Plate'), mgf2.o, 2e-5, 'a plain surface into the crystal: ordinary');
@@ -251,13 +285,16 @@ describe('Zemax import: a spectropolarimeter’s surfaces', () => {
     near(O.atWavelength(O.build(rows), rows, 0.2, 0.25)[0].n, r2.n, 1e-12);
   });
 
-  test('a crystal with no data, or with its axis along the beam: said so', () => {
+  test('a crystal with no data: said so; with its axis along the beam: traced (tests/birefringence.test.js)', () => {
     assert.ok(O.fromZemax(wollaston('CALCITE')).warnings.some(w => /CALCITE: no crystal data/.test(w)));
+    const im = O.fromZemax(wollaston('MGF2_LI', 'PARM 4 1'));
     assert.ok(
-      O.fromZemax(wollaston('MGF2_LI', 'PARM 4 1')).warnings.some(w =>
-        /W1: the crystal axis is not across the beam/.test(w),
-      ),
+      !im.warnings.some(w => /crystal/.test(w) && !/not in this tool/.test(w)),
+      im.warnings.join('; '),
     );
+    const W1 = O.configRows({ configs: im.configs }, 1).find(r => r.name === 'W1'); // (extraordinary there)
+    near(Math.abs(W1.cax[2]), 1, 1e-12, 'its axis along its own z');
+    near(W1.no, mgf2.o, 2e-5);
   });
 
   // a telescope with a non-sequential group (drawn hardware) at the primary's vertex, behind where its rays reflect
@@ -439,10 +476,7 @@ describe('wavelength colours and spot sizes', () => {
       'sys',
       `${/function lamColor[^]*?\n}\n/.exec(state)[0]}${/function lamCol\([^]*?\n}\n/.exec(state)[0]}return lamCol;`,
     )(sys);
-  const spotSize = new Function(
-    'nf',
-    `${/const spotSize = [^]*?\n};\n/.exec(app('popups.js'))[0]}return spotSize;`,
-  )(v => String(+v.toPrecision(4)));
+  const { spotSize } = require('../src/app/units.js');
 
   test('wavelengths outside the visible, which would all look alike, each get a colour of their own', () => {
     const uv = [0.25, 0.18, 0.32];

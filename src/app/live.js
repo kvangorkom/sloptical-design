@@ -19,7 +19,7 @@ async function poll() {
       txt = await r.text();
     }
     if (txt !== live.txt) {
-      const o = JSON.parse(txt);
+      const { o, versions } = readDesign(txt);
       if (!o?.rows?.length) throw Error('not a Sloptical Design system');
       const d = docs.find(x => x.id === live.doc);
       if (!d) return watch(false);
@@ -34,6 +34,8 @@ async function poll() {
         saveDocs();
         renderTabs();
       } // in the background: its tab updates
+      (d === doc ? file : d.file).diskHash = Optics.designHash(o);
+      if (versions) setVersions(Optics.mergeVersions(await versionsOf(d), versions), d); // (its versions, if the file keeps them)
       live.txt = txt;
     }
     live.err = 0;

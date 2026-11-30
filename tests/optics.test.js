@@ -1402,7 +1402,13 @@ describe('Zemax import (fromZemax)', () => {
     const S = O.build(im.rows);
     near(im.rows[0].ap, 12.7, 1e-12, 'ENPD in inches');
     assert.equal(im.lambda, 0.6328);
-    assert.deepEqual(im.warnings, ['higher-order terms of EVENASPH surfaces ignored']);
+    assert.deepEqual(im.warnings, []);
+    near(Math.abs(im.rows[2].asph[4]), 1e-5 / 25.4 ** 3, 1e-20, 'the r⁴ term, in mm');
+    assert.equal(
+      Math.sign(im.rows[2].asph[4]),
+      Math.sign(im.rows[2].R),
+      'turned with its frame, as the curvature is',
+    );
     near(O.angle(S[0].uOut), 90, 1e-9, 'the twisted fold turns the beam toward +y');
     [
       [0, 101.6],
@@ -1416,7 +1422,12 @@ describe('Zemax import (fromZemax)', () => {
       1e-9,
       'CURV 0.1/in with light travelling −z: centre of curvature toward the incoming light',
     );
-    near(im.rows[2].n, 1.5168, 0);
+    near(
+      im.rows[2].n,
+      O.sellN(O.SELL['N-BK7'], 0.6328),
+      1e-12,
+      'N-BK7 (n_d 1.5168) at the primary wavelength',
+    );
     assert.equal(
       O.decodeText(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(t, 'utf16le')])),
       t,

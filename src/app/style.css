@@ -253,6 +253,19 @@ main {
 .pop {
   z-index: 1000;
 }
+.plotTip {
+  /* a plot's hover readout (units.js plotHover) */
+  position: fixed;
+  z-index: 3000;
+  pointer-events: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 1px 5px;
+  font: 10px var(--mono);
+  color: var(--ink);
+  white-space: pre;
+}
 .pop.pinned {
   border-color: var(--accent);
   pointer-events: auto;
@@ -271,6 +284,35 @@ main {
 .popM button {
   padding: 1px 6px;
   font-size: 11px;
+}
+.pop :is(.popF, .popL, .popE) {
+  /* wrapping rows take the popup's width (its header, plot or fields), never set it: on one line they'd make it as wide as
+     the room it has, place() would then move it left to fit, and each render would widen it by the room so made */
+  contain: inline-size;
+}
+.popF {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-bottom: 3px;
+}
+.popF button {
+  padding: 0 5px;
+  font: 10px var(--mono);
+  opacity: 0.45;
+}
+.popF button[aria-pressed='true'] {
+  opacity: 1;
+}
+.popF button:disabled {
+  opacity: 0.2;
+}
+.popF i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 3px;
 }
 .pinned .popH {
   cursor: grab;
@@ -723,6 +765,40 @@ td.cfgs button[aria-pressed='true'] {
   color: var(--hue, var(--accent));
   border-color: var(--hue, var(--accent));
 }
+/* fixed hardware: how a shared surface is placed here (⚓ fixed, ↝ follows its beam) */
+td.cfgs button.place {
+  opacity: 1;
+  min-width: 18px;
+  margin-left: 2px;
+  border-color: transparent;
+  font-weight: 400;
+}
+td.cfgs button.place.fixed {
+  color: var(--accent);
+}
+td.cfgs button.place.lost {
+  color: var(--bad);
+}
+td.cfgs button.place.own,
+td.cfgs button.place:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+/* a value where this configuration meets hardware another one places (fixed hardware) */
+td.placed {
+  background: linear-gradient(225deg, var(--mute) 6px, transparent 6px);
+}
+td.placed input {
+  font-style: italic;
+}
+.cfg.drop {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+#cfgBar button[data-cfg='fixed'][aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
 /* a value that differs by configuration: a bar down the cell's left edge */
 td.cfgv {
   box-shadow: inset 3px 0 0 var(--cfgv, #d9480f);
@@ -826,10 +902,12 @@ section th {
   margin: 4px 0;
 }
 #docName {
+  /* the open design's file (* unsaved changes); a click compares it with the saved file */
   font: 12px var(--ui);
   color: var(--mute);
   margin-left: -4px;
-  max-width: 12ch;
+  max-width: 36ch;
+  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1158,6 +1236,18 @@ td {
   gap: 6px;
   align-items: center;
 }
+#grooveRow {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 12px;
+}
+#grooveRow[hidden] {
+  display: none;
+}
+#groove {
+  width: 8ch;
+}
 #solveBar {
   display: flex;
   gap: 6px;
@@ -1201,7 +1291,8 @@ td.cj {
 td.cj input {
   accent-color: var(--conj);
 }
-td.foc button {
+td.foc button,
+td.asp button {
   font: 12px var(--ui);
   font-weight: 400;
   border-color: transparent;
@@ -1224,7 +1315,8 @@ td.foc button.fail {
 td.foc button.off {
   color: var(--mute);
 }
-#lock {
+#lock,
+#asph {
   position: absolute;
   z-index: 3;
   display: grid;
@@ -1237,16 +1329,19 @@ td.foc button.off {
   font: 12px var(--ui);
   min-width: 300px;
 }
-#lock .lkH {
+#lock .lkH,
+#asph .lkH {
   font-weight: 600;
 }
-#lock .lkH small {
+#lock .lkH small,
+#asph .lkH small {
   display: block;
   font: 11px var(--mono);
   color: var(--mute);
   font-weight: 400;
 }
-#lock label {
+#lock label,
+#asph label {
   justify-content: space-between;
 }
 #lock select {
@@ -1256,13 +1351,51 @@ td.foc button.off {
   background: var(--lock);
   border-color: var(--lock);
 }
-#lock .lkS {
+#lock .lkS,
+#asph .lkS {
   font-size: 11px;
   color: var(--mute);
   max-width: 340px;
 }
-#lock .lkS.bad {
+#lock .lkS.bad,
+#asph .lkS.bad {
   color: var(--bad);
+}
+#asph .aT {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 4px 12px;
+}
+#asph .aT input {
+  width: 9em;
+  margin-left: 6px;
+  font: 12px var(--mono);
+}
+#asph .aF {
+  grid-template-columns: repeat(3, auto);
+  max-height: 260px;
+  overflow-y: auto;
+}
+#asph .aF input.fV {
+  width: 7.5em;
+}
+#asph .aF input[type='checkbox'] {
+  width: auto;
+  margin: 0 4px 0 0;
+}
+#asph .aR small {
+  color: var(--mute);
+}
+#asph .aR {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+#asph .aR select {
+  margin-left: 4px;
+}
+#asph .lkS:empty {
+  display: none;
 }
 #lock .lkS.ok {
   color: var(--lock);
@@ -1290,10 +1423,20 @@ td.foc button.off {
   font-weight: 600;
   margin-right: 2px;
 }
+#shapeBar .d3 {
+  font: 600 11px var(--ui);
+  padding: 2px 7px;
+}
+#shapeBar .d3[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--panel);
+}
 #drawM svg {
   display: block;
 }
-.popE {
+.popE,
+.popL {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
@@ -1302,12 +1445,26 @@ td.foc button.off {
   margin: -2px 0 6px;
 }
 .popE select,
-.popE input {
+.popE input,
+.popL select,
+.popL input {
   font-size: 11px;
   padding: 1px 3px;
 }
-.popE input {
+.popE input,
+.popL input {
   width: 6ch;
+}
+.popL {
+  margin: 2px 0 4px;
+}
+.popL input[type='checkbox'] {
+  width: auto;
+  margin: 0 2px 0 0;
+  vertical-align: -2px;
+}
+.popL label[hidden] {
+  display: none;
 }
 #helpDlg {
   width: min(760px, calc(100vw - 32px));
@@ -1403,12 +1560,12 @@ td.foc button.off {
   font-size: 11px;
   color: var(--mute);
 }
-#docName {
-  display: none;
+#docName.dirty {
+  color: var(--ink);
 }
 html.app [data-dock='window'] {
   display: none;
-} /* the tabs show the name, • unsaved and ● live */
+}
 #tabs {
   display: flex;
   align-items: stretch;
@@ -1450,6 +1607,124 @@ html.app [data-dock='window'] {
 }
 #tabs .tab .dirty {
   color: var(--accent);
+  font-weight: 600;
+}
+#verDlg {
+  width: min(900px, calc(100vw - 32px));
+}
+#verNote {
+  margin: 0 0 8px;
+}
+#verNote.warn {
+  color: var(--bad);
+}
+#verMain {
+  display: flex;
+  gap: 14px;
+  align-items: stretch;
+}
+#verSide {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 300px;
+  min-width: 0;
+}
+#verList {
+  height: 52vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+#verList button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  padding: 4px 8px;
+  font: 12px var(--ui);
+  color: var(--ink);
+}
+#verList button[aria-selected='true'] {
+  background: var(--zebra);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+#verList small {
+  display: block;
+  color: var(--mute);
+  font-size: 11px;
+}
+#verList .tag {
+  color: var(--accent);
+  font-size: 11px;
+}
+#verList .out {
+  color: var(--bad);
+}
+#verNoteL {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+#verNoteIn {
+  flex: 1;
+  min-width: 0;
+}
+#verRight {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+#verVsL {
+  font-size: 12px;
+}
+#verSum {
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--mute);
+}
+#verBody {
+  flex: 1;
+  height: 0;
+  min-height: 120px;
+  overflow: auto;
+}
+#verBody table {
+  border-collapse: collapse;
+  font: 11px var(--mono);
+}
+#verBody td,
+#verBody th {
+  padding: 1px 8px 1px 0;
+  text-align: left;
+  vertical-align: top;
+}
+#verBody th {
+  font: 600 11px var(--ui);
+  padding-top: 6px;
+}
+#verBody td.was {
+  color: var(--mute);
+}
+#verBody td:not(:first-child) {
+  max-width: 24ch;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  #verMain {
+    flex-direction: column;
+  }
+  #verSide {
+    flex-basis: auto;
+  }
+  #verList {
+    height: 30vh;
+  }
 }
 #tabs .tab .live {
   color: var(--good);
@@ -1526,7 +1801,7 @@ body.viewer
   :is(#docName, #tabs, #exBtn, #exMenu, #focus, label:has(#stig), #stigMode, #drawM, #undo, #redo, #shapeBar),
 body.viewer
   #fileMenu
-  :is([data-f='new'], [data-f='reverse'], [data-f='open'], [data-f='save'], [data-f='saveas']),
+  :is([data-f='new'], [data-f='reverse'], [data-f='open'], [data-f='save'], [data-f='saveas'], [data-f='versions']),
 body.viewer
   #fileMenu
   :is(
@@ -1538,4 +1813,22 @@ body.viewer
     hr:first-of-type
   ) {
   display: none !important;
+}
+tbody tr.sel {
+  background: var(--sel);
+}
+tbody tr.sel td.idx {
+  color: var(--panel);
+  background: var(--accent);
+  font-weight: 600;
+}
+tbody tr[draggable] td.idx {
+  cursor: grabbing;
+}
+tbody tr.drop td {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+#asph .aL {
+  flex-wrap: wrap;
+  gap: 2px 8px;
 }
