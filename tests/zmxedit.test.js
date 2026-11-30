@@ -210,6 +210,13 @@ describe('Zemax export into the original file: configurations', () => {
 const REF = path.join(__dirname, '..', 'ref', 'Tele1.4 Pol5.7 Cam2.3 OFD5.9.zmx');
 const KVG = path.join(__dirname, '..', 'ref', 'Tele1.4 Pol5.7 Cam2.3 OFD5.9 - kvg_1200gr_ff.json');
 const AGF = path.join(__dirname, '..', 'ref', 'BIREFRINGENT_HK.agf');
+const TELMOD = path.join(
+  __dirname,
+  '..',
+  'ref',
+  '2026_11_28',
+  'Tele1.4 Pol5.7 Cam2.3 OFD5.9 1200gr ffimager kvg telmod.json',
+);
 describe('Zemax export into the original file: the reference design', { skip: !fs.existsSync(REF) }, () => {
   const src = fs.existsSync(REF) && O.decodeText(new Uint8Array(fs.readFileSync(REF)));
   const glasses = fs.existsSync(AGF) ? O.parseAGF(O.decodeText(new Uint8Array(fs.readFileSync(AGF)))) : {};
@@ -244,4 +251,109 @@ describe('Zemax export into the original file: the reference design', { skip: !f
       assert.match(out.changes.join('\n'), /surface 40 \(OAP2 Imager\): .*TYPE, XDAT 1/);
     },
   );
+
+  test(
+    'the telescope moved (M2), OAP1 reshaped before a chief-ray solve, OAP2 a tangent-frame freeform: as designed once ' +
+      'OpticStudio works the solves out again',
+    { skip: !fs.existsSync(TELMOD) || !fs.existsSync(AGF) },
+    () => {
+      const sys = JSON.parse(fs.readFileSync(TELMOD, 'utf8'));
+      O.replaceConfigs(sys); // (as the app opens it)
+      const out = O.zemaxEdit(src, sys, { rows: sys.rows, glasses });
+      for (const k of [2, 3, 4]) assert.ok(out.devs[k] < 1e-5, `configuration ${k}: ${out.devs[k]} mm`);
+      assert.ok(!out.warnings.some(w => /OAP2/.test(w)), 'OAP2 written');
+      // OAP2 an Off-Axis Conic Freeform, written once (its centre on its parent's y axis in both SpectroPols)
+      const s40 = out.text.split(/\r?\n(?=SURF )/).find(b => /^SURF 40\b/.test(b));
+      assert.match(s40, /TYPE OFFAXISCF/);
+      assert.ok(!/^(PRAM|XDAT) +40 /m.test(out.text), 'OAP2 alike in every configuration');
+      // their round apertures (CLAP about OBDC) moved with the light: OAP1's beam lands ~22 mm further out on its new parent
+      assert.ok(!out.warnings.some(w => /CLAP/.test(w)), 'no ray stopped');
+      const obdc = zi => {
+        const lines = out.text.split(/\r?\n/);
+        const at = lines.findIndex(l => l === `SURF ${zi}`);
+        return +lines.slice(at, at + 40).find(l => /^\s*OBDC/.test(l)).trim().split(/\s+/)[2];
+      };
+      assert.ok(Math.abs(obdc(22) + 59.55) < 0.05, `OAP1 OBDC ${obdc(22)}`);
+      // the saved configuration's solved breaks are what OpticStudio will work out: nothing moves when they are
+      for (const k of [1, 2, 3, 4, 5]) {
+        const opt = { config: k, frames: true, plane: '3d', keepDummies: true, glasses, fixed: false };
+        const [a, b] = [false, true].map(resolve => O.fromZemax(out.text, { ...opt, resolve }).frames);
+        for (const zi of Object.keys(a)) assert.ok(dist(a[zi].O, b[zi].O) < 1e-9, `configuration ${k}, surface ${zi}`);
+      }
+      // the shared imager in one place in both SpectroPols (placed by turning it about its axis: it has a rectangular
+      // aperture)
+      const F = [2, 3].map(k => O.fromZemax(out.text, { config: k, frames: true, glasses, fixed: false }).frames[40]);
+      assert.ok(dist(F[0].O, F[1].O) < 1e-6 && dist(F[0].Z, F[1].Z) < 1e-9);
+    },
+  );
+});
+
+describe('Zemax export into the original file: what OpticStudio works out again', () => {
+  /** A collimated beam onto an OAP (decentred on its parent by a break), then a break whose decenter y and tilt x are
+   *  chief-ray solves (PPAR p −1 1 0), and the detector: the solved values as given (OpticStudio's, in a saved file). */
+  const file = (p2, p3, oap = []) =>
+    [
+      'VERS 190513 80 123457',
+      'MODE SEQ',
+      'UNIT MM X W X CM MR CPMM',
+      'ENPD 16',
+      'FTYP 0 0 2 1 0 0 0',
+      'XFLN 0 0',
+      'YFLN 0 0.5',
+      'WAVM 1 0.55 1',
+      'PWAV 1',
+      ...[
+        ['TYPE STANDARD', 'CURV 0', 'DISZ INFINITY'],
+        ['STOP', 'TYPE STANDARD', 'CURV 0', 'DISZ 60'],
+        ['TYPE COORDBRK', 'PARM 2 -40', 'DISZ 0'],
+        ['COMM OAP', 'TYPE STANDARD', 'CURV -0.005', 'CONI -1', 'GLAS MIRROR 0 0 1.5 40 0 0 0 0 0 0', 'DISZ 0', ...oap],
+        ['TYPE COORDBRK', `PARM 2 ${p2}`, 'PPAR 2 -1 1 0', `PARM 3 ${p3}`, 'PPAR 3 -1 1 0', 'DISZ -90'],
+        ['COMM Det', 'TYPE STANDARD', 'CURV 0', 'DISZ 0'],
+      ].flatMap((l, i) => [`SURF ${i}`, ...l.map(x => '  ' + x)]),
+    ].join('\n');
+  const solvedFile = (oap = []) => {
+    const s = O.fromZemax(file(0, 0, oap), { plane: '3d', frames: true, resolve: true }).solved[4];
+    return file(s[2], s[3], oap);
+  };
+
+  test('a mirror reshaped before a chief-ray solve: the moves made with its new shape, the solve written as it then is', () => {
+    const src = solvedFile();
+    const im = O.fromZemax(src, { plane: '3d' });
+    const rows = structuredClone(im.rows);
+    rows.find(r => r.name === 'OAP').R *= 1.05; // (its light turns otherwise: the solve aims the break anew)
+    const ed = O.zemaxEdit(src, { ...im, rows }, { plane: '3d' });
+    assert.deepEqual(ed.warnings, []);
+    assert.ok(ed.dev < 1e-9, `dev ${ed.dev}`);
+    const [a, b] = [false, true].map(resolve => O.fromZemax(ed.text, { plane: '3d', frames: true, resolve }).frames);
+    for (const zi of Object.keys(a)) assert.ok(dist(a[zi].O, b[zi].O) < 1e-9, `surface ${zi}`);
+  });
+
+  test('a round aperture decentred on the light (CLAP, OBDC) stays on it when the light lands elsewhere on the parent', () => {
+    // (the import doesn't read CLAP: OpticStudio would stop every ray there, the trace wouldn't see it)
+    const src = solvedFile(['CLAP 0 10 0', 'OBDC 0.000000000000E+00 4.000000000000E+01']);
+    const im = O.fromZemax(src, { plane: '3d' });
+    const rows = structuredClone(im.rows);
+    const m = rows.find(r => r.name === 'OAP');
+    m.d += 15; // (the segment 15 mm further out on its parent: the light lands there)
+    const ed = O.zemaxEdit(src, { ...im, rows }, { plane: '3d' });
+    assert.deepEqual(ed.warnings, []);
+    const y = +/^\s*OBDC \S+ (\S+)/m.exec(ed.text)[1];
+    assert.ok(Math.abs(y - 55) < 1e-6, `OBDC y ${y}`);
+    assert.match(ed.changes.join('\n'), /surface 3 \(OAP\): .*OBDC/);
+  });
+
+  test('a tangent-frame freeform on a surface the file has at its parent’s vertex: moved to its tangent frame, an OFFAXISCF', () => {
+    const src = solvedFile();
+    const im = O.fromZemax(src, { plane: '3d' });
+    const rows = structuredClone(im.rows);
+    const m = rows.find(r => r.name === 'OAP');
+    m.ff = { type: 'xy', frame: 'tangent', norm: 10, c: { '2,0': 2e-3, '0,2': -1e-3, '2,1': 5e-4 } };
+    const ed = O.zemaxEdit(src, { ...im, rows }, { plane: '3d' });
+    assert.deepEqual(ed.warnings, []);
+    assert.ok(ed.dev < 1e-9, `dev ${ed.dev}`); // (exact: no refit)
+    assert.match(ed.text, /TYPE OFFAXISCF/);
+    assert.doesNotMatch(ed.text, /TYPE XPOLYNOM/);
+    // its Y0 the segment centre on the parent (40 mm out), its frame there: the break before it no longer decentres 40
+    assert.ok(Math.abs(+/^\s*XDAT 1 (\S+)/m.exec(ed.text)[1] - 40) < 1e-9);
+  });
 });

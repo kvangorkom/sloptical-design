@@ -262,6 +262,27 @@ describe('fixed hardware: freeforms and the optimizer', () => {
     assert.ok(gap(one.u, two.u) < 1e-9, 'its axes');
   });
 
+  test('a curved optic with a rectangular aperture turns about its axis to meet light landing off it (not re-centred)', () => {
+    const sys = clocked();
+    const pool = name => sys.configs.rows.find(r => r.name === name);
+    Object.assign(pool('OAP'), { ap: 20, apX: 12 });
+    Object.assign(pool('Detector'), { ap: 8, apX: 5 });
+    sys.rows = O.configRows(sys, sys.configs.active);
+    O.setFixed(sys, true);
+    assert.equal(O.unplaced(sys).flat().length, 0);
+    assert.ok(apart(surf(sys, 0, 'OAP'), surf(sys, 1, 'OAP')) < 1e-6, 'one parent'); // (as placement settles with a freeform)
+    const [one, two] = [0, 1].map(ci => ffAt(O.solvedConfig(sys, ci)));
+    assert.ok(gap(one.c, two.c) < 1e-6 && gap(one.u, two.u) < 1e-9, 'one freeform on it');
+    // its aperture's centre stays put (its sides turn with it); a flat one slides instead, its sides kept
+    const cen = ci => {
+      const s = surf(sys, ci, 'OAP');
+      return O.onSurf(s, [[s.apAt?.[0] ?? 0, s.apAt?.[1] ?? 0]])[0];
+    };
+    assert.ok(gap(cen(0), cen(1)) < 1e-6, 'its aperture where the first has it');
+    const [d0, d1] = [0, 1].map(ci => surf(sys, ci, 'Detector'));
+    assert.ok(gap(d0.ex ?? O.cross(d0.ey, d0.ez), d1.ex ?? O.cross(d1.ey, d1.ez)) < 1e-9, 'the detector not turned');
+  });
+
   test('the optimizer measures the other configurations as the app then places them (rows of their own on their beam)', () => {
     const sys = clocked();
     O.setFixed(sys, true);

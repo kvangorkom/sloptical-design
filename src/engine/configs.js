@@ -156,7 +156,7 @@
     const tol = 1e-6 * (1 + Math.hypot(...at.V));
     if (Math.abs(dot(D, ez)) > tol) return false;
     if (!s.c && !s.A && !s.F && !s.tor) return true;
-    const slides = s.lines || s.apX > 0 || (s.tor && !s.cx);
+    const slides = s.lines || (s.tor && !s.cx);
     return Math.abs(dot(D, ey)) <= tol && (slides || Math.abs(dot(D, ex)) <= tol);
   }
 
@@ -795,6 +795,7 @@
     solvedConfig,
     moveRowsAll,
     placeConfigs,
+    replaceConfigs: replace,
     placedBy,
     unplaced,
     setFixed,

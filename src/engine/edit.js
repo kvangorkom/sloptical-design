@@ -355,7 +355,108 @@
     return { rows: R, map, note };
   }
 
+  /** Two lists matched by their keys kA, kB: the longest common subsequence, and what lies between two matches paired by
+   *  position. → [[i, j]] in order of both (i or j −1: only in B, only in A). */
+  function alignKeys(kA, kB) {
+    const [m, n] = [kA.length, kB.length];
+    const L = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = m - 1; i >= 0; i--)
+      for (let j = n - 1; j >= 0; j--)
+        L[i][j] = kA[i] === kB[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    const pairs = [];
+    let [i, j] = [0, 0];
+    const gap = (i1, j1) => {
+      for (; i < i1 || j < j1; i++, j++) pairs.push([i < i1 ? i : -1, j < j1 ? j : -1]);
+      [i, j] = [i1, j1];
+    };
+    for (let p = 0, q = 0; p < m && q < n; )
+      if (kA[p] === kB[q]) {
+        gap(p, q);
+        pairs.push([p++, q++]);
+        [i, j] = [p, q];
+      } else if (L[p + 1][q] >= L[p][q + 1]) p++;
+      else q++;
+    gap(m, n);
+    return pairs;
+  }
+
+  /** What changed from design a (saved) to b (now), for a reader: [{ where, key, was, now }] in table order (design
+   *  settings, then rows, then configurations). Rows are matched by id when every row has one (a move is noted), else
+   *  by name and type in order (the longest common run), rows left over in the same gap paired by position; a row only in
+   *  a is { key: null, was: 'removed' }, only in b { now: 'added' }. With configurations, the pool and each
+   *  configuration's own values (`set`) are compared, not sys.rows (the active one, made from them) nor what solves and
+   *  fixed hardware work out (`solved`, `placed`). Nested values are compared key by key (key 'ff.c.2,0'), arrays of
+   *  objects with ids by id, other arrays whole. Values are as stored (undefined: not there). */
+  function designDiff(a, b) {
+    const out = [];
+    const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+    const plain = v => v && typeof v === 'object' && !Array.isArray(v);
+    const ided = v => Array.isArray(v) && v.length && v.every(e => plain(e) && e.id != null);
+    const walk = (x, y, where, key, skip = []) => {
+      if (same(x, y)) return;
+      if (plain(x) && plain(y))
+        for (const k of new Set([...Object.keys(x), ...Object.keys(y)]))
+          !skip.includes(k) && walk(x[k], y[k], where, !key ? k : key.endsWith(':') ? key + ' ' + k : key + '.' + k);
+      else if (ided(x) && ided(y))
+        for (const id of new Set([...x.map(e => e.id), ...y.map(e => e.id)])) {
+          const [p, q] = [x.find(e => e.id === id), y.find(e => e.id === id)];
+          const w = `${key} ${(q ?? p).name ?? id}`;
+          if (!p || !q) out.push({ where, key: w, ...(p ? { was: 'removed' } : { now: 'added' }) });
+          else walk(p, q, where, w);
+        }
+      else out.push({ where, key, was: x, now: y });
+    };
+    const rows = (A = [], B = [], label) => {
+      const byId = A.length && B.length && [...A, ...B].every(r => r.id != null);
+      const kA = A.map(r => (byId ? r.id : `${r.name ?? ''}|${r.type ?? 'refract'}`));
+      const kB = B.map(r => (byId ? r.id : `${r.name ?? ''}|${r.type ?? 'refract'}`));
+      const pairs = [];
+      if (byId) {
+        B.forEach((r, j) => pairs.push([kA.indexOf(kB[j]), j]));
+        A.forEach((r, i) => !kB.includes(kA[i]) && pairs.push([i, -1]));
+      } else pairs.push(...alignKeys(kA, kB));
+      for (const [i, j] of pairs) {
+        const r = j >= 0 ? B[j] : A[i];
+        const where = `${label} ${j >= 0 ? j : i}${r.name ? ' · ' + r.name : ''}`;
+        if (i < 0) out.push({ where, key: null, was: undefined, now: 'added' });
+        else if (j < 0) out.push({ where: `${label} ${i}${r.name ? ' · ' + r.name : ''}`, key: null, was: 'removed' });
+        else {
+          if (byId && i !== j) out.push({ where, key: '#', was: i, now: j });
+          walk(A[i], B[j], where, '');
+        }
+      }
+    };
+    const C = [a.configs, b.configs];
+    walk(a, b, 'Design', '', ['rows', 'configs']);
+    if (!C[0] && !C[1]) return rows(a.rows, b.rows, 'Row'), out;
+    if (!C[0] || !C[1])
+      out.push({ where: 'Configurations', key: null, ...(C[0] ? { was: 'removed' } : { now: 'added' }) });
+    const [pa, pb] = [C[0]?.rows ?? a.rows, C[1]?.rows ?? b.rows];
+    rows(pa, pb, 'Row');
+    const [la, lb] = [C[0]?.list ?? [], C[1]?.list ?? []];
+    walk(C[0] ?? {}, C[1] ?? {}, 'Configurations', '', ['rows', 'list']);
+    const rowName = id => {
+      const j = pb.findIndex(r => r.id === id);
+      const r = pb[j] ?? pa.find(r => r.id === id);
+      return `Row ${j >= 0 ? j : id}${r?.name ? ' · ' + r.name : ''}`;
+    };
+    for (const id of new Set([...la.map(c => c.id), ...lb.map(c => c.id)])) {
+      const [p, q] = [la.find(c => c.id === id), lb.find(c => c.id === id)];
+      const where = `Configuration ${(q ?? p).name ?? id}`;
+      if (!p || !q) out.push({ where, key: null, ...(p ? { was: 'removed' } : { now: 'added' }) });
+      else {
+        walk(p, q, where, '', ['solved', 'placed', 'set']);
+        // its own values, by row: 'Row 3 · M2: tilt'
+        for (const r of new Set([...Object.keys(p.set ?? {}), ...Object.keys(q.set ?? {})]))
+          walk(p.set?.[r], q.set?.[r], where, rowName(r) + ':');
+      }
+    }
+    return out;
+  }
+
   Object.assign(Optics, {
+    alignKeys,
+    designDiff,
     moveOptic,
     placeVertex,
     rows3,

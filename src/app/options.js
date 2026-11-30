@@ -69,6 +69,9 @@ function optionsDialog() {
     $('oAutoHide').checked = opts.autoHide;
     for (const [id, [k]] of Object.entries(UNITS)) $(id).value = opts[k];
     $('oSpotXY').checked = opts.spotXY;
+    $('oVers').checked = keepVersions();
+    $('oVmax').value = maxVersions();
+    $('oVmax').disabled = !keepVersions();
     $('oConeNote').textContent =
       opts.cone === 'screen'
         ? 'Overlapping fields lighten like light: blue and orange give pink, all three tend to white.'
@@ -96,7 +99,14 @@ function optionsDialog() {
     $(id).onchange = e => set({ [k]: e.target.value });
   }
   $('oSpotXY').onchange = e => set({ spotXY: e.target.checked });
-  $('oReset').onclick = () => set({ ...OPT0 });
+  // saved versions (files.js): settings of their own, not view options
+  $('oVers').onchange = e => (pref('optic_versions', e.target.checked ? 'on' : 'off'), sync());
+  $('oVmax').onchange = e => (pref('optic_vmax', String(Math.max(1, Math.round(+e.target.value) || 200))), sync());
+  $('oReset').onclick = () => {
+    pref('optic_versions', 'on');
+    pref('optic_vmax', '200');
+    set({ ...OPT0 });
+  };
   sync();
   d.showModal();
 }

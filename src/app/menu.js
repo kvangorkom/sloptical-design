@@ -20,6 +20,7 @@ $('fileMenu').onclick = e => {
     open: openSystem,
     save: () => save(false),
     saveas: () => save(true),
+    versions: versionsDialog,
     link: copyLink,
     rolink: copyViewerLink,
     watch: toggleWatch,

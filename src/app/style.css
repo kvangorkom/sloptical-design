@@ -285,6 +285,11 @@ main {
   padding: 1px 6px;
   font-size: 11px;
 }
+.pop :is(.popF, .popL, .popE) {
+  /* wrapping rows take the popup's width (its header, plot or fields), never set it: on one line they'd make it as wide as
+     the room it has, place() would then move it left to fit, and each render would widen it by the room so made */
+  contain: inline-size;
+}
 .popF {
   display: flex;
   flex-wrap: wrap;
@@ -897,10 +902,12 @@ section th {
   margin: 4px 0;
 }
 #docName {
+  /* the open design's file (* unsaved changes); a click compares it with the saved file */
   font: 12px var(--ui);
   color: var(--mute);
   margin-left: -4px;
-  max-width: 12ch;
+  max-width: 36ch;
+  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1553,12 +1560,12 @@ td.foc button.off {
   font-size: 11px;
   color: var(--mute);
 }
-#docName {
-  display: none;
+#docName.dirty {
+  color: var(--ink);
 }
 html.app [data-dock='window'] {
   display: none;
-} /* the tabs show the name, • unsaved and ● live */
+}
 #tabs {
   display: flex;
   align-items: stretch;
@@ -1600,6 +1607,124 @@ html.app [data-dock='window'] {
 }
 #tabs .tab .dirty {
   color: var(--accent);
+  font-weight: 600;
+}
+#verDlg {
+  width: min(900px, calc(100vw - 32px));
+}
+#verNote {
+  margin: 0 0 8px;
+}
+#verNote.warn {
+  color: var(--bad);
+}
+#verMain {
+  display: flex;
+  gap: 14px;
+  align-items: stretch;
+}
+#verSide {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 300px;
+  min-width: 0;
+}
+#verList {
+  height: 52vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+#verList button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  padding: 4px 8px;
+  font: 12px var(--ui);
+  color: var(--ink);
+}
+#verList button[aria-selected='true'] {
+  background: var(--zebra);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+#verList small {
+  display: block;
+  color: var(--mute);
+  font-size: 11px;
+}
+#verList .tag {
+  color: var(--accent);
+  font-size: 11px;
+}
+#verList .out {
+  color: var(--bad);
+}
+#verNoteL {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+#verNoteIn {
+  flex: 1;
+  min-width: 0;
+}
+#verRight {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+#verVsL {
+  font-size: 12px;
+}
+#verSum {
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--mute);
+}
+#verBody {
+  flex: 1;
+  height: 0;
+  min-height: 120px;
+  overflow: auto;
+}
+#verBody table {
+  border-collapse: collapse;
+  font: 11px var(--mono);
+}
+#verBody td,
+#verBody th {
+  padding: 1px 8px 1px 0;
+  text-align: left;
+  vertical-align: top;
+}
+#verBody th {
+  font: 600 11px var(--ui);
+  padding-top: 6px;
+}
+#verBody td.was {
+  color: var(--mute);
+}
+#verBody td:not(:first-child) {
+  max-width: 24ch;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  #verMain {
+    flex-direction: column;
+  }
+  #verSide {
+    flex-basis: auto;
+  }
+  #verList {
+    height: 30vh;
+  }
 }
 #tabs .tab .live {
   color: var(--good);
@@ -1676,7 +1801,7 @@ body.viewer
   :is(#docName, #tabs, #exBtn, #exMenu, #focus, label:has(#stig), #stigMode, #drawM, #undo, #redo, #shapeBar),
 body.viewer
   #fileMenu
-  :is([data-f='new'], [data-f='reverse'], [data-f='open'], [data-f='save'], [data-f='saveas']),
+  :is([data-f='new'], [data-f='reverse'], [data-f='open'], [data-f='save'], [data-f='saveas'], [data-f='versions']),
 body.viewer
   #fileMenu
   :is(

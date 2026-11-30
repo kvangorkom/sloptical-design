@@ -247,6 +247,23 @@ describe('OFFAXISCF import', () => {
     }
   });
 
+  test('its centre off the parent’s y axis (turned with the clock, as fixed hardware places it): still an OFFAXISCF, clocked', () => {
+    const a = O.fromZemax(oapOACF([0, 0.01, 0.2, 0, -0.1, 0.03, 0.02]), { plane: '3d' });
+    const r = a.rows.find(q => q.ff);
+    r.ff = { ...r.ff, at: [3, r.ff.at?.[1] ?? r.d], rot: 11 };
+    const text = O.zemax(a.rows, { fields: a.fields, lambda: a.lambda });
+    assert.ok(/TYPE OFFAXISCF/.test(text) && !/XPOLYNOM/.test(text));
+    const b = O.fromZemax(text, { plane: '3d' });
+    const [SA, SB] = [a.rows, b.rows].map(q => O.build(q));
+    for (const f of a.fields)
+      for (const [x, y] of [
+        [0, 5],
+        [5, -3],
+        [-4, 0],
+      ])
+        assert.ok(dist(O.trace(SA, x, y, f).at(-1).p, O.trace(SB, x, y, f).at(-1).p) < 1e-9, `(${x}, ${y})`);
+  });
+
   test('on an asphere (no OFFAXISCF for it): refitted as an Extended Polynomial, with a note', () => {
     const a = O.fromZemax(oapOACF([0, 0, 0.2, 0, -0.1]), { plane: 'yz' });
     const rows = structuredClone(a.rows);

@@ -452,6 +452,8 @@
       const T = toFile(im.place);
       const g = F => ({ O: T.pt(F.V), X: T.dir(F.X), Y: T.dir(F.Y), Z: T.dir(F.Z) });
       const exA = Optics.zmxParts.zmxPath(A[k], A[k][0].lam ?? orig.lambda, G, im.fields);
+      // (a freeform in the tangent frame is an OFFAXISCF where it can be one, in its tangent frame: a surface the file has
+      // in its parent's frame is moved there and retyped, as the shapes below write it)
       const exD = Optics.zmxParts.zmxPath(D[k], D[k][0].lam ?? sys.lambda, G, im.fields);
       const SD = build(D[k]);
       const SA = build(A[k]);
@@ -477,6 +479,8 @@
         const plane = [a, d].every(
           r => !r.R && !r.ff && !r.Rx && !Object.values(asphTerms(r.asph ?? {})).some(Boolean),
         );
+        // (a plane's round aperture is its own too: sliding the plane would move it off the light)
+        const planeAp = plane && (ownAp || lineOf(doc, zi, 'CLAP') >= 0);
         // where the file's frame must go: as it was to the import's export frame, now to the design's; a surface round
         // in the file (whose export frame's turn about its axis means nothing) turned the least way onto its new axis,
         // so every configuration's frame of it turns alike (a freeform written into it is one for all of them)
@@ -487,7 +491,7 @@
         }
         // a plane with an aperture of its own: slid in itself so that its aperture is where the design has it (fixed
         // hardware may write it at another configuration's vertex, far from this one's light)
-        if (plane && ownAp && Tf !== Ff && !SA[i - 1].seg) {
+        if (planeAp && Tf !== Ff && !SA[i - 1].seg) {
           const cA = carry(FD, rel(FA, { ...FA, O: apC(SA[i - 1], a) })).O;
           const dc = add(apC(SD[i - 1], d), cA, -1);
           Tf = { ...Tf, O: add(Tf.O, dc, 1) };
@@ -500,8 +504,11 @@
           FD,
           F: Ff,
           T: Tf,
-          free: { clock: round, slide: plane && !ownAp }, // (an aperture of its own is written in its frame)
+          free: { clock: round, slide: plane && !planeAp }, // (an aperture of its own is written in its frame)
+          plane,
           axis: v => T.dir(v),
+          pt: v => T.pt(v),
+          i,
         });
       });
       per[k] = { rows: rowsOf, path: pathOf(doc, k), composite: im.composite ?? {} };
@@ -534,370 +541,485 @@
       }
     };
     const errAt = (F, zi, k) => poseErr(F, per[k].rows.get(zi).T, per[k].rows.get(zi).free);
-    const cur = Object.fromEntries(ks.map(k => [k, framesNow(doc, k)]));
-    for (const zi of sKeys) {
-      const K = ks.filter(k => per[k].rows.has(zi));
-      const off = K.filter(k => cur[k]?.[zi] && Math.hypot(...errAt(cur[k][zi], zi, k)) > 1e-8);
-      if (!off.length) continue;
-      const who = nameOf(zi) || 'surface ' + zi;
-      // (knobs from the configurations it's off in, the others held where they are)
-      if (!solveMove(zi, off, K)) {
-        // each configuration on its own: values they shared may become each one's
-        const bad = off.filter(k => !solveMove(zi, [k], [k], true));
-        if (bad.length)
-          warnings.push(
-            `${who}: moved in a way the file can’t make by the values before it${C ? ` in configuration${bad.length > 1 ? 's' : ''} ${bad.join(', ')}` : ''}: left where the file has it there`,
-          );
+    // moves, solves and shapes, again while writing the shapes moves anything: a shape changed before a chief-ray solve
+    // (a collimator before the break that aims at its beam) turns what follows when OpticStudio works the solve out
+    // again, so the moves are made once more with the shapes in place
+    for (let pass = 0; ; pass++) {
+      const w0 = warnings.length;
+      const cur = Object.fromEntries(ks.map(k => [k, framesNow(doc, k)]));
+      for (const zi of sKeys) {
+        const K = ks.filter(k => per[k].rows.has(zi));
+        const off = K.filter(k => cur[k]?.[zi] && Math.hypot(...errAt(cur[k][zi], zi, k)) > 1e-8);
+        if (!off.length) continue;
+        const who = nameOf(zi) || 'surface ' + zi;
+        // (knobs from the configurations it's off in, the others held where they are)
+        if (!solveMove(zi, off, K)) {
+          // each configuration on its own: values they shared may become each one's
+          const bad = off.filter(k => !solveMove(zi, [k], [k], true));
+          if (bad.length)
+            warnings.push(
+              `${who}: moved in a way the file can’t make by the values before it${C ? ` in configuration${bad.length > 1 ? 's' : ''} ${bad.join(', ')}` : ''}: left where the file has it there`,
+            );
+        }
+        for (const k of ks) cur[k] = framesNow(doc, k);
       }
-      for (const k of ks) cur[k] = framesNow(doc, k);
-    }
-    /** Put surface zi where the design has it in configurations K (residuals from those in R), by the free values just
-     *  before it; own: every value as each configuration's (where they differ, operands of their own). */
-    function solveMove(zi, K, R, own = false) {
-      // the knobs: thicknesses from the last surface with a row on, and the breaks between, in each configuration
-      const vars = [];
-      const seen = new Set();
-      for (const k of K) {
-        const path = per[k].path;
-        const mapped = [...per[k].rows.keys()].filter(z => z < zi);
-        const mp = mapped.length ? Math.max(...mapped) : path[0];
-        for (const s of path.filter(z => z >= mp && z < zi)) {
-          const cells = [{ key: 'DISZ' }];
-          if (s > mp && typeOf(doc, s) === 'COORDBRK')
-            for (let p = 1; p <= 5; p++) cells.push({ key: 'PARM', p });
-          for (const c of cells) {
-            const id = `${s} ${c.key}${c.p ? ' ' + c.p : ''}`;
-            if (pk.fixed.has(id) || (c.key === 'DISZ' && !isFinite(cellVal(doc, s, c, k)))) continue;
-            // (each configuration's own value where the editor has one, or where a configuration not solved for
-            // traces the surface: a shared value would move it)
-            const each =
-              own ||
-              opsOf(doc, s, c).length > 0 ||
-              ks.some(k2 => !R.includes(k2) && per[k2].path.includes(s));
-            if (!each && frozen.has(id)) continue;
-            const key = each ? `${id} @${k}` : id;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            vars.push({ s, c, id, ks: each ? [k] : null, step: 1e-6 });
-          }
-        }
-      }
-      vars.sort((a, b) => b.s - a.s); // (the nearest first)
-      if (!vars.length) return false;
-      const v0 = vars.map(v => cellVal(doc, v.s, v.c, v.ks?.[0] ?? doc.saved));
-      const trial = vals => {
-        const d = copyDoc(doc);
-        vars.forEach((v, i) => {
-          if (v.ks) for (const k of v.ks) setOne(d, v.s, v.c, k, vals[i]);
-          else setLde(d, v.s, v.c, vals[i]);
-        });
-        applyPickups(d, pk);
-        return d;
-      };
-      const res = vals => {
-        const d = trial(vals);
-        const out = [];
-        for (const k of R) {
-          const F = framesNow(d, k)?.[zi];
-          if (!F) return null;
-          out.push(...errAt(F, zi, k));
-        }
-        return out;
-      };
-      const jac = (vals, cols) => {
-        const r0 = res(vals);
-        if (!r0) return null;
-        const J = r0.map(() => Array(vars.length).fill(0));
-        for (const j of cols) {
-          const h = vars[j].step * (1 + Math.abs(vals[j]) * 1e-3);
-          const r1 = res(vals.map((x, i) => (i === j ? x + h : x)));
-          if (!r1) return null;
-          r1.forEach((v, i) => (J[i][j] = (v - r0[i]) / h));
-        }
-        return { J, r0 };
-      };
-      const all = vars.map((_, i) => i).slice(0, 24);
-      const lin = jac(v0, all);
-      if (!lin) return false;
-      const r0n = Math.hypot(...lin.r0);
-      // the fewest knobs that can do it, then the least change: sets of up to three that fit to first order, or nearly
-      // (a finite turn isn't linear: the knob that makes it exactly leaves a second-order residual), tried with Newton
-      const tol = 1e-7 * r0n + 1e-10;
-      const fit = cols => {
-        const s = lsq(lin.J, lin.r0, cols);
-        return s && { cols, x: s.x, norm: Math.hypot(...s.x), res: s.res };
-      };
-      const cand = [];
-      for (let size = 1; size <= Math.min(3, all.length); size++)
-        for (const cols of combos(all.length, size)) {
-          const f = fit(cols);
-          if (f && f.res <= 0.05 * r0n + 1e-10) cand.push(f);
-        }
-      // larger sets, grown one knob at a time (the one that helps most) from each of the knobs that help most alone:
-      // when no small one fits, or the small ones fit only to first order (Newton then stalls)
-      const grown = () => {
-        const out = [];
-        const starts = all
-          .map(j => fit([j]))
-          .filter(Boolean)
-          .sort((a, b) => a.res - b.res)
-          .slice(0, 6);
-        for (const st of starts)
-          for (let S = st.cols; S.length < Math.min(all.length, lin.r0.length + 1); ) {
-            const best = all
-              .filter(j => !S.includes(j))
-              .map(j => fit([...S, j]))
-              .filter(Boolean)
-              .sort((a, b) => a.res - b.res)[0];
-            if (!best) break;
-            S = best.cols;
-            if (best.res <= tol) out.push(best);
-          }
-        return out;
-      };
-      // (fewest first; of as many, those exact to first order by the least change, then the nearest)
-      const order = (c, n) =>
-        c
-          .sort(
-            (a, b) =>
-              a.cols.length - b.cols.length ||
-              (a.res > tol) - (b.res > tol) ||
-              (a.res > tol ? a.res - b.res : a.norm - b.norm),
-          )
-          .slice(0, n);
-      // Newton on those knobs, each step cut back until it helps; written when within 10 pm (and 10⁻¹⁰ rad: the
-      // frames' own reckoning, through the chief-ray solves worked out again, is good to about that)
-      const newton = c => {
-        let vals = v0;
-        let L = lin;
-        for (let it = 0; it < 15 && L; it++) {
-          const n0 = Math.hypot(...L.r0);
-          if (n0 < 1e-8) {
-            // (one more step, kept if it helps: a value moved exactly reads exactly)
-            const s = n0 > 1e-13 && lsq(L.J, L.r0, c.cols);
-            if (s) {
-              const v = vals.slice();
-              c.cols.forEach((j, i) => (v[j] += s.x[i]));
-              const r = res(v);
-              if (r && Math.hypot(...r) < n0) vals = v;
+      /** Put surface zi where the design has it in configurations K (residuals from those in R), by the free values just
+       *  before it; own: every value as each configuration's (where they differ, operands of their own). */
+      function solveMove(zi, K, R, own = false) {
+        // the knobs: thicknesses from the last surface with a row on, and the breaks between, in each configuration
+        const vars = [];
+        const seen = new Set();
+        for (const k of K) {
+          const path = per[k].path;
+          const mapped = [...per[k].rows.keys()].filter(z => z < zi);
+          const mp = mapped.length ? Math.max(...mapped) : path[0];
+          for (const s of path.filter(z => z >= mp && z < zi)) {
+            const cells = [{ key: 'DISZ' }];
+            if (s > mp && typeOf(doc, s) === 'COORDBRK')
+              for (let p = 1; p <= 5; p++) cells.push({ key: 'PARM', p });
+            for (const c of cells) {
+              const id = `${s} ${c.key}${c.p ? ' ' + c.p : ''}`;
+              if (pk.fixed.has(id) || (c.key === 'DISZ' && !isFinite(cellVal(doc, s, c, k)))) continue;
+              // (each configuration's own value where the editor has one, or where a configuration not solved for
+              // traces the surface: a shared value would move it)
+              const each =
+                own ||
+                opsOf(doc, s, c).length > 0 ||
+                ks.some(k2 => !R.includes(k2) && per[k2].path.includes(s));
+              if (!each && frozen.has(id)) continue;
+              const key = each ? `${id} @${k}` : id;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              vars.push({ s, c, id, ks: each ? [k] : null, step: 1e-6 });
             }
-            vars.forEach((v, i) => {
-              if (near(vals[i], v0[i], 1e-15)) return;
-              if (v.ks) setCell(doc, v.s, v.c, new Map(v.ks.map(k => [k, vals[i]])), note);
-              else setLde(doc, v.s, v.c, vals[i], note);
-              frozen.add(v.id);
-            });
-            applyPickups(doc, pk);
-            return true;
           }
-          const s = lsq(L.J, L.r0, c.cols);
-          if (!s) return false;
-          let next = null;
-          for (let h = 0, t = 1; h < 8 && !next; h++, t /= 2) {
-            const v = vals.slice();
-            c.cols.forEach((j, i) => (v[j] += t * s.x[i]));
-            const r = res(v);
-            if (r && Math.hypot(...r) < n0) next = v;
-          }
-          if (!next) return false;
-          vals = next;
-          L = jac(vals, c.cols);
         }
-        return false;
-      };
-      const key = c => c.cols.join(' ');
-      const tried = new Set(cand.map(key));
-      const more = [...new Map(grown().map(c => [key(c), c])).values()].filter(c => !tried.has(key(c)));
-      return order(cand, 10).some(newton) || order(more, 12).some(newton);
-    }
-
-    // chief-ray solves as OpticStudio will work them out: their values written (the saved configuration's in the lens
-    // data, each one's where the editor holds it)
-    if (changes.size)
-      for (const k of ks) {
-        let im;
-        try {
-          im = imp(docText(doc), k, { resolve: true, plane: '3d', keepDummies: true });
-        } catch {
-          continue;
-        }
-        for (const [s, vals] of Object.entries(im.solved ?? {}))
-          for (const [p, v] of Object.entries(vals)) {
-            const c = { key: 'PARM', p: +p };
-            if (opsOf(doc, +s, c).length) setCell(doc, +s, c, new Map([[k, v]]));
-            else if (k === doc.saved) setLde(doc, +s, c, v);
+        vars.sort((a, b) => b.s - a.s); // (the nearest first)
+        if (!vars.length) return false;
+        const v0 = vars.map(v => cellVal(doc, v.s, v.c, v.ks?.[0] ?? doc.saved));
+        const trial = vals => {
+          const d = copyDoc(doc);
+          vars.forEach((v, i) => {
+            if (v.ks) for (const k of v.ks) setOne(d, v.s, v.c, k, vals[i]);
+            else setLde(d, v.s, v.c, vals[i]);
+          });
+          applyPickups(d, pk);
+          return d;
+        };
+        const res = vals => {
+          const d = trial(vals);
+          const out = [];
+          for (const k of R) {
+            const F = framesNow(d, k)?.[zi];
+            if (!F) return null;
+            out.push(...errAt(F, zi, k));
           }
-      }
-    for (const k of ks) cur[k] = framesNow(doc, k);
-
-    // ── shapes and media, in the frames the surfaces now have ──
-    for (const zi of sKeys) {
-      const type = typeOf(doc, zi);
-      const who = nameOf(zi) || 'surface ' + zi;
-      const at = ks.filter(k => per[k].rows.has(zi) && cur[k]?.[zi]);
-      const want = new Map(); // cell → { c, vals: Map k → v }
-      const put = (c, k, v) => {
-        const id = c.key + (c.p ?? '');
-        (want.get(id) ?? want.set(id, { c, vals: new Map() }).get(id)).vals.set(k, v);
-      };
-      const glass = new Map();
-      const comm = new Map();
-      const types = new Map();
-      const xdat = new Map();
-      for (const k of at) {
-        const { a, d, s, eD, FD, axis } = per[k].rows.get(zi);
-        const Fn = cur[k][zi]; // (the file's frame of it now)
-        if ((a.name ?? '') !== (d.name ?? '')) comm.set(k, d.name ?? '');
-        // a crystal: its mode (and axis) on its BIRE__IN; else the glass as the export writes it
-        if (mediumChanged(a, d) || a.type !== d.type) {
-          const gli = lineOf(doc, zi, 'GLAS');
-          const gl = gli >= 0 ? (doc.lines[gli].trim().split(/\s+/)[1] ?? '') : '';
-          const xo = G.glasses[gl]?.sell;
-          const xe = G.glasses[gl + '-E']?.sell;
-          if (xo && xe && d.type !== 'mirror') {
-            const e = !!d.cax;
-            const fits = e ? same(d.sell, xe) && same(d.sellO, xo) : same(d.sell, xo);
-            if (!fits) warnings.push(`${who}: its crystal changed: not written (the file keeps ${gl})`);
-            else if (type === 'BIRE__IN') {
-              put({ key: 'PARM', p: 1 }, k, e ? 1 : 0);
-              if (e && s?.xOut?.ax) {
-                const w = axis(s.xOut.ax); // (the crystal axis, in the file's coordinates)
-                const cur3 = [2, 3, 4].map(p => cellVal(doc, zi, { key: 'PARM', p }, k));
-                const was = add(
-          add(Fn.X.map(x => x * cur3[0]), Fn.Y.map(y => y * cur3[1])),
-          Fn.Z.map(z => z * cur3[2]),
-        );
-                if (Math.hypot(...cross(was, w)) > 1e-9 * Math.hypot(...was))
-                  [Fn.X, Fn.Y, Fn.Z].forEach((ax, j) =>
-            put({ key: 'PARM', p: j + 2 }, k, +dot(w, ax).toFixed(15)),
-          );
+          return out;
+        };
+        const jac = (vals, cols) => {
+          const r0 = res(vals);
+          if (!r0) return null;
+          const J = r0.map(() => Array(vars.length).fill(0));
+          for (const j of cols) {
+            const h = vars[j].step * (1 + Math.abs(vals[j]) * 1e-3);
+            const r1 = res(vals.map((x, i) => (i === j ? x + h : x)));
+            if (!r1) return null;
+            r1.forEach((v, i) => (J[i][j] = (v - r0[i]) / h));
+          }
+          return { J, r0 };
+        };
+        const all = vars.map((_, i) => i).slice(0, 24);
+        const lin = jac(v0, all);
+        if (!lin) return false;
+        const r0n = Math.hypot(...lin.r0);
+        // the fewest knobs that can do it, then the least change: sets of up to three that fit to first order, or nearly
+        // (a finite turn isn't linear: the knob that makes it exactly leaves a second-order residual), tried with Newton
+        const tol = 1e-7 * r0n + 1e-10;
+        const fit = cols => {
+          const s = lsq(lin.J, lin.r0, cols);
+          return s && { cols, x: s.x, norm: Math.hypot(...s.x), res: s.res };
+        };
+        const cand = [];
+        for (let size = 1; size <= Math.min(3, all.length); size++)
+          for (const cols of combos(all.length, size)) {
+            const f = fit(cols);
+            if (f && f.res <= 0.05 * r0n + 1e-10) cand.push(f);
+          }
+        // larger sets, grown one knob at a time (the one that helps most) from each of the knobs that help most alone:
+        // when no small one fits, or the small ones fit only to first order (Newton then stalls)
+        const grown = () => {
+          const out = [];
+          const starts = all
+            .map(j => fit([j]))
+            .filter(Boolean)
+            .sort((a, b) => a.res - b.res)
+            .slice(0, 6);
+          for (const st of starts)
+            for (let S = st.cols; S.length < Math.min(all.length, lin.r0.length + 1); ) {
+              const best = all
+                .filter(j => !S.includes(j))
+                .map(j => fit([...S, j]))
+                .filter(Boolean)
+                .sort((a, b) => a.res - b.res)[0];
+              if (!best) break;
+              S = best.cols;
+              if (best.res <= tol) out.push(best);
+            }
+          return out;
+        };
+        // (fewest first; of as many, those exact to first order by the least change, then the nearest)
+        const order = (c, n) =>
+          c
+            .sort(
+              (a, b) =>
+                a.cols.length - b.cols.length ||
+                (a.res > tol) - (b.res > tol) ||
+                (a.res > tol ? a.res - b.res : a.norm - b.norm),
+            )
+            .slice(0, n);
+        // Newton on those knobs, each step cut back until it helps; written when within 10 pm (and 10⁻¹⁰ rad: the
+        // frames' own reckoning, through the chief-ray solves worked out again, is good to about that)
+        const newton = c => {
+          let vals = v0;
+          let L = lin;
+          for (let it = 0; it < 15 && L; it++) {
+            const n0 = Math.hypot(...L.r0);
+            if (n0 < 1e-8) {
+              // (one more step, kept if it helps: a value moved exactly reads exactly)
+              const s = n0 > 1e-13 && lsq(L.J, L.r0, c.cols);
+              if (s) {
+                const v = vals.slice();
+                c.cols.forEach((j, i) => (v[j] += s.x[i]));
+                const r = res(v);
+                if (r && Math.hypot(...r) < n0) vals = v;
               }
+              vars.forEach((v, i) => {
+                if (near(vals[i], v0[i], 1e-15)) return;
+                if (v.ks) setCell(doc, v.s, v.c, new Map(v.ks.map(k => [k, vals[i]])), note);
+                else setLde(doc, v.s, v.c, vals[i], note);
+                frozen.add(v.id);
+              });
+              applyPickups(doc, pk);
+              return true;
             }
-          } else glass.set(k, (eD.lines.find(l => l.startsWith('GLAS ')) ?? '').slice(5));
+            const s = lsq(L.J, L.r0, c.cols);
+            if (!s) return false;
+            let next = null;
+            for (let h = 0, t = 1; h < 8 && !next; h++, t /= 2) {
+              const v = vals.slice();
+              c.cols.forEach((j, i) => (v[j] += t * s.x[i]));
+              const r = res(v);
+              if (r && Math.hypot(...r) < n0) next = v;
+            }
+            if (!next) return false;
+            vals = next;
+            L = jac(vals, c.cols);
+          }
+          return false;
+        };
+        const key = c => c.cols.join(' ');
+        const tried = new Set(cand.map(key));
+        const more = [...new Map(grown().map(c => [key(c), c])).values()].filter(c => !tried.has(key(c)));
+        return order(cand, 10).some(newton) || order(more, 12).some(newton);
+      }
+
+      // chief-ray solves as OpticStudio will work them out: their values written (the saved configuration's in the lens
+      // data, each one's where the editor holds it)
+      if (changes.size)
+        for (const k of ks) {
+          let im;
+          try {
+            im = imp(docText(doc), k, { resolve: true, plane: '3d', keepDummies: true });
+          } catch {
+            continue;
+          }
+          for (const [s, vals] of Object.entries(im.solved ?? {}))
+            for (const [p, v] of Object.entries(vals)) {
+              const c = { key: 'PARM', p: +p };
+              if (opsOf(doc, +s, c).length) setCell(doc, +s, c, new Map([[k, v]]));
+              else if (k === doc.saved) setLde(doc, +s, c, v);
+            }
         }
-        if (!shapeChanged(a, d)) continue;
-        // the export's lines are in its frame of the surface (FD); the file's is Fn, in FD's coordinates q
-        const q = rel(FD, Fn);
-        const Rq = q.R;
-        const σ = Rq[2][2];
-        const square = Math.abs(Math.abs(σ) - 1) < 1e-9;
-        const flat = !s.c && !s.A && !s.F && !s.tor;
-        const oa = type === 'OFFAXISCF' || eD.type === 'OFFAXISCF'; // (in its tangent frame: no slide, no turn but a flip)
-        if (
-          !square ||
-          (!flat && (!s.F || oa) && Math.hypot(q.off[0], q.off[1]) > 1e-6) ||
-          Math.abs(q.off[2]) > 1e-6 ||
-          (oa && (Math.abs(Rq[0][0] - 1) > 1e-9 || Math.abs(Rq[1][1] - σ) > 1e-9))
-        ) {
-          warnings.push(`${who}: where the file has it doesn’t fit its shape: shape not written`);
-          continue;
+      for (const k of ks) cur[k] = framesNow(doc, k);
+
+      // ── shapes and media, in the frames the surfaces now have ──
+      for (const zi of sKeys) {
+        const type = typeOf(doc, zi);
+        const who = nameOf(zi) || 'surface ' + zi;
+        const at = ks.filter(k => per[k].rows.has(zi) && cur[k]?.[zi]);
+        const want = new Map(); // cell → { c, vals: Map k → v }
+        const put = (c, k, v) => {
+          const id = c.key + (c.p ?? '');
+          (want.get(id) ?? want.set(id, { c, vals: new Map() }).get(id)).vals.set(k, v);
+        };
+        const glass = new Map();
+        const comm = new Map();
+        const types = new Map();
+        const xdat = new Map();
+        for (const k of at) {
+          const { a, d, s, eD, FD, axis } = per[k].rows.get(zi);
+          const Fn = cur[k][zi]; // (the file's frame of it now)
+          if ((a.name ?? '') !== (d.name ?? '')) comm.set(k, d.name ?? '');
+          // a crystal: its mode (and axis) on its BIRE__IN; else the glass as the export writes it
+          if (mediumChanged(a, d) || a.type !== d.type) {
+            const gli = lineOf(doc, zi, 'GLAS');
+            const gl = gli >= 0 ? (doc.lines[gli].trim().split(/\s+/)[1] ?? '') : '';
+            const xo = G.glasses[gl]?.sell;
+            const xe = G.glasses[gl + '-E']?.sell;
+            if (xo && xe && d.type !== 'mirror') {
+              const e = !!d.cax;
+              const fits = e ? same(d.sell, xe) && same(d.sellO, xo) : same(d.sell, xo);
+              if (!fits) warnings.push(`${who}: its crystal changed: not written (the file keeps ${gl})`);
+              else if (type === 'BIRE__IN') {
+                put({ key: 'PARM', p: 1 }, k, e ? 1 : 0);
+                if (e && s?.xOut?.ax) {
+                  const w = axis(s.xOut.ax); // (the crystal axis, in the file's coordinates)
+                  const cur3 = [2, 3, 4].map(p => cellVal(doc, zi, { key: 'PARM', p }, k));
+                  const was = add(
+            add(Fn.X.map(x => x * cur3[0]), Fn.Y.map(y => y * cur3[1])),
+            Fn.Z.map(z => z * cur3[2]),
+          );
+                  if (Math.hypot(...cross(was, w)) > 1e-9 * Math.hypot(...was))
+                    [Fn.X, Fn.Y, Fn.Z].forEach((ax, j) =>
+              put({ key: 'PARM', p: j + 2 }, k, +dot(w, ax).toFixed(15)),
+            );
+                }
+              }
+            } else glass.set(k, (eD.lines.find(l => l.startsWith('GLAS ')) ?? '').slice(5));
+          }
+          if (!shapeChanged(a, d)) continue;
+          // the export's lines are in its frame of the surface (FD); the file's is Fn, in FD's coordinates q
+          const q = rel(FD, Fn);
+          const Rq = q.R;
+          const σ = Rq[2][2];
+          const square = Math.abs(Math.abs(σ) - 1) < 1e-9;
+          const flat = !s.c && !s.A && !s.F && !s.tor;
+          const oa = type === 'OFFAXISCF' || eD.type === 'OFFAXISCF'; // (in its tangent frame: no slide, no turn but a flip)
+          if (
+            !square ||
+            (!flat && (!s.F || oa) && Math.hypot(q.off[0], q.off[1]) > 1e-6) ||
+            Math.abs(q.off[2]) > 1e-6 ||
+            (oa && (Math.abs(Rq[0][0] - 1) > 1e-9 || Math.abs(Rq[1][1] - σ) > 1e-9))
+          ) {
+            warnings.push(`${who}: where the file has it doesn’t fit its shape: shape not written`);
+            continue;
+          }
+          const SHAPED = ['STANDARD', 'EVENASPH', 'ODDASPHE', 'TOROIDAL', 'XPOLYNOM', 'DGRATING', 'PARAXIAL'];
+          // (an OFFAXISCF: a surface of a plain shape becomes one, its old parameters cleared; one stays one only as one)
+          const eType = oa
+            ? eD.type === 'OFFAXISCF' && (type === 'OFFAXISCF' || SHAPED.includes(type))
+              ? 'OFFAXISCF'
+              : type === eD.type && type
+            : SHAPED.includes(type)
+              ? eD.type
+              : eD.type === 'STANDARD'
+                ? type
+                : null;
+          if (!eType) {
+            warnings.push(`${who}: a ${type} surface can’t take its new shape: not written`);
+            continue;
+          }
+          const L = (k2, v) => eD.lines.find(l => l.startsWith(k2 + ' '))?.split(' ')[1] ?? v;
+          const turned = Math.abs(Rq[0][0] - 1) > 1e-9 || Math.abs(Rq[1][1] - 1) > 1e-9;
+          if (eType === 'TOROIDAL' && turned) {
+            warnings.push(`${who}: a toroid turned in the file’s frame: its terms not written`);
+            continue;
+          }
+          if (eType === 'DGRATING' && Math.abs(Math.abs(Rq[0][0]) - 1) > 1e-9) {
+            warnings.push(`${who}: its grooves lie otherwise in the file’s frame: grating not written`);
+            continue;
+          }
+          types.set(k, eType);
+          put({ key: 'CURV' }, k, σ * num(L('CURV', '0')));
+          put({ key: 'CONI' }, k, num(L('CONI', '0')));
+          const parms = Object.fromEntries(
+            eD.lines.filter(l => l.startsWith('PARM ')).map(l => l.split(' ').slice(1).map(Number)),
+          );
+          const SHAPE_P = { EVENASPH: 8, ODDASPHE: 8, TOROIDAL: 9, DGRATING: 2, PARAXIAL: 2 };
+          const nP = SHAPED.includes(type) ? Math.max(SHAPE_P[eType] ?? 0, SHAPE_P[type] ?? 0) : 0;
+          for (let p = 1; p <= nP; p++) {
+            let v = parms[p] ?? 0;
+            if (eType === 'DGRATING' && p === 2) v *= Math.sign(Rq[1][1]);
+            else if (['EVENASPH', 'ODDASPHE'].includes(eType) || (eType === 'TOROIDAL' && p > 1)) v *= σ;
+            put({ key: 'PARM', p }, k, v);
+          }
+          if (eType === 'OFFAXISCF') {
+            // XDAT 1 Y0, 2 its number of terms, 3 the radius, 4 on the terms, in the file's frame (the same plane, its y and
+            // z maybe flipped: Y0 → σ Y0, G(u, v) → σ G(u, σ v)); less what a composite's other member adds there (the
+            // import folded it in)
+            const [Y0, nT, Rn, ...c] = eD.lines.filter(l => l.startsWith('XDAT ')).map(l => num(l.split(' ')[2]));
+            const cm = per[k].composite[zi];
+            const out = [];
+            let N = 0;
+            for (let t = 0; t < nT; N++) t += N + 2;
+            N = Math.max(N, cm ? 4 : 0);
+            for (let n = 1, t = 0; n <= N; n++)
+              for (let j = 0; j <= n; j++, t++) {
+                const i = n - j;
+                let v = σ * (σ < 0 && j % 2 ? -1 : 1) * (c[t] ?? 0);
+                if (cm?.c[`${i},${j}`]) v -= cm.c[`${i},${j}`] * (Rn / cm.norm) ** n;
+                out.push(v);
+              }
+            while (out.length && !out.at(-1)) out.pop();
+            xdat.set(k, [σ * Y0, out.length, Rn, ...out]);
+          }
+          if (eType === 'XPOLYNOM') {
+            // its terms G(u, v) about the export's vertex, in the file's x, y: u_e = R00 u + R01 v + x0 / Rn, …
+            const xd = eD.lines.filter(l => l.startsWith('XDAT ')).map(l => num(l.split(' ')[2]));
+            const [nT, Rn, ...c] = xd;
+            const P = [];
+            let t = 0;
+            for (let n = 1; t < nT; n++)
+              for (let j = 0; j <= n && t < nT; j++, t++) (P[n - j] ??= [])[j] = c[t];
+            const N = P.length - 1;
+            const Pf = Array.from({ length: N + 1 }, (_, i) =>
+              Array.from({ length: N + 1 - i }, (_, j) => P[i]?.[j] ?? 0),
+            );
+            const Q = pAffine(
+              Pf,
+              [Rq[0][0], Rq[0][1], q.off[0] / Rn],
+              [Rq[1][0], Rq[1][1], q.off[1] / Rn],
+            ).map(r => r.map(v => σ * v));
+            if (Math.abs(Q[0][0]) > 1e-9)
+              warnings.push(`${who}: its freeform’s piston at the file’s vertex left out`);
+            const out = [];
+            for (let n = 1; n <= N; n++) for (let j = 0; j <= n; j++) out.push(Q[n - j]?.[j] ?? 0);
+            xdat.set(k, [out.length, Rn, ...out]);
+          }
         }
-        const SHAPED = ['STANDARD', 'EVENASPH', 'ODDASPHE', 'TOROIDAL', 'XPOLYNOM', 'DGRATING', 'PARAXIAL'];
-        const eType = oa
-          ? type === eD.type && type
-          : SHAPED.includes(type)
-            ? eD.type
-            : eD.type === 'STANDARD'
-              ? type
-              : null;
-        if (!eType) {
-          warnings.push(`${who}: a ${type} surface can’t take its new shape: not written`);
-          continue;
+        // written: the type, then the values
+        const ty = [...new Set(types.values())];
+        if (ty.length > 1) warnings.push(`${who}: its type differs between configurations: written as one`);
+        if (ty.length && ty[0] !== type) {
+          setTok(doc, lineOf(doc, zi, 'TYPE'), 1, ty[0]);
+          note(zi, { key: 'TYPE' });
         }
-        const L = (k2, v) => eD.lines.find(l => l.startsWith(k2 + ' '))?.split(' ')[1] ?? v;
-        const turned = Math.abs(Rq[0][0] - 1) > 1e-9 || Math.abs(Rq[1][1] - 1) > 1e-9;
-        if (eType === 'TOROIDAL' && turned) {
-          warnings.push(`${who}: a toroid turned in the file’s frame: its terms not written`);
-          continue;
+        for (const { c, vals } of want.values()) setCell(doc, zi, c, vals, note);
+        const xs = [...xdat.entries()];
+        if (xs.length) {
+          const [k0, v] = xs.find(([k]) => k === doc.saved) ?? xs[0];
+          // (an Extended Polynomial refitted from the tangent frame is fitted over each configuration's own light, so its
+          // terms differ a little, off the light most: the trace below says whether that matters)
+          const refitted = at.every(k => per[k].rows.get(zi).d.ff?.frame === 'tangent');
+          const alike = w => refitted || (w.length === v.length && w.every((x, i) => near(x, v[i], 1e-9)));
+          if (xs.some(([, w]) => !alike(w)))
+            warnings.push(
+              `${who}: its freeform terms differ between configurations: written as configuration ${k0}’s`,
+            );
+          const had = linesOf(doc, zi, 'XDAT').map(li => +doc.lines[li].trim().split(/\s+/)[1]);
+          v.forEach((x, i) => {
+            if (lineOf(doc, zi, 'XDAT', i + 1) < 0) {
+              insertIn(doc, zi, `XDAT ${i + 1} ${E12(x)} 0 0 1.000000000000E+00 0.000000000000E+00 0 ""`);
+              note(zi, { key: 'XDAT', p: i + 1 });
+            } else setLde(doc, zi, { key: 'XDAT', p: i + 1 }, x, note);
+          });
+          for (const p of had) if (p > v.length) setLde(doc, zi, { key: 'XDAT', p }, 0, note);
         }
-        if (eType === 'DGRATING' && Math.abs(Math.abs(Rq[0][0]) - 1) > 1e-9) {
-          warnings.push(`${who}: its grooves lie otherwise in the file’s frame: grating not written`);
-          continue;
-        }
-        types.set(k, eType);
-        put({ key: 'CURV' }, k, σ * num(L('CURV', '0')));
-        put({ key: 'CONI' }, k, num(L('CONI', '0')));
-        const parms = Object.fromEntries(
-          eD.lines.filter(l => l.startsWith('PARM ')).map(l => l.split(' ').slice(1).map(Number)),
+        writeText(doc, zi, 'COMM', comm, who, warnings, note);
+        writeGlass(doc, zi, glass, who, warnings, note);
+      }
+      const moved = ks.some(k => {
+        const now = framesNow(doc, k);
+        return Object.entries(cur[k] ?? {}).some(
+          ([zi, F]) =>
+            !now?.[zi] ||
+            Math.hypot(...add(now[zi].O, F.O, -1)) > 1e-9 ||
+            Math.hypot(...add(now[zi].Z, F.Z, -1)) > 1e-12,
         );
-        const SHAPE_P = { EVENASPH: 8, ODDASPHE: 8, TOROIDAL: 9, DGRATING: 2, PARAXIAL: 2 };
-        const nP = SHAPED.includes(type) ? Math.max(SHAPE_P[eType] ?? 0, SHAPE_P[type] ?? 0) : 0;
-        for (let p = 1; p <= nP; p++) {
-          let v = parms[p] ?? 0;
-          if (eType === 'DGRATING' && p === 2) v *= Math.sign(Rq[1][1]);
-          else if (['EVENASPH', 'ODDASPHE'].includes(eType) || (eType === 'TOROIDAL' && p > 1)) v *= σ;
-          put({ key: 'PARM', p }, k, v);
+      });
+      if (!moved || pass === 3) break;
+      warnings.length = w0;
+    }
+
+    // ── round apertures (CLAP, decentred by OBDC; the import doesn't read them): kept on the light ──
+    // A segment's aperture is about where its light lands (as this tool cuts one): where the light now lands elsewhere on
+    // the surface's own frame (a collimator reshaped), its decenter moves by as much, else the file's aperture could stop
+    // every ray (OpticStudio vignettes them; the trace below wouldn't see it). Then rays each one stops that the
+    // original's didn't are warned of.
+    {
+      const f0 = k => D[k][0].fields?.[0] ?? sys.fields?.[0] ?? 0;
+      const fieldsOf = k => D[k][0].fields ?? sys.fields ?? [0];
+      const P = [
+        [0, 0],
+        [0, 0.7],
+        [0, -0.7],
+        [0.7, 0],
+        [-0.5, 0.5],
+      ];
+      const now = Object.fromEntries(ks.map(k => [k, framesNow(doc, k)]));
+      const traces = rs => {
+        const S = build(rs);
+        const ap = rs[0].ap;
+        return f => P.map(([x, y]) => trace(S, x * ap, y * ap, f));
+      };
+      const TA = Object.fromEntries(ks.map(k => [k, traces(A[k])]));
+      const TD = Object.fromEntries(ks.map(k => [k, traces(D[k])]));
+      const loc = (F, W) => {
+        const d = add(W, F.O, -1);
+        return [dot(d, F.X), dot(d, F.Y), 0];
+      };
+      const obdc = zi => {
+        const li = lineOf(doc, zi, 'OBDC');
+        return li < 0 ? [0, 0, 0] : [...toks(doc.lines[li]).slice(1, 3).map(t => num(t[0])), 0];
+      };
+      for (const zi of sKeys) {
+        const li = lineOf(doc, zi, 'CLAP');
+        if (li < 0) continue;
+        const [r0, r1] = toks(doc.lines[li]).slice(1, 3).map(t => num(t[0]));
+        const K = ks.filter(k => per[k].rows.has(zi) && now[k]?.[zi]);
+        if (!K.length) continue;
+        const who = nameOf(zi) || 'surface ' + zi;
+        const was = obdc(zi);
+        const at = (k, T, F) => {
+          const { i, pt } = per[k].rows.get(zi);
+          const h = T[i - 1];
+          return h ? loc(F, pt(h.p)) : null;
+        };
+        // where the axis ray lands, then and now, in the surface's own frame
+        const shift = new Map();
+        for (const k of K) {
+          const a = at(k, TA[k](f0(k))[0], per[k].rows.get(zi).F);
+          const b = at(k, TD[k](f0(k))[0], now[k][zi]);
+          if (a && b) shift.set(k, add(b, a, -1));
         }
-        if (eType === 'OFFAXISCF') {
-          // XDAT 1 Y0, 2 its number of terms, 3 the radius, 4 on the terms, in the file's frame (the same plane, its y and
-          // z maybe flipped: Y0 → σ Y0, G(u, v) → σ G(u, σ v)); less what a composite's other member adds there (the
-          // import folded it in)
-          const [Y0, nT, Rn, ...c] = eD.lines.filter(l => l.startsWith('XDAT ')).map(l => num(l.split(' ')[2]));
-          const cm = per[k].composite[zi];
-          const out = [];
-          let N = 0;
-          for (let t = 0; t < nT; N++) t += N + 2;
-          N = Math.max(N, cm ? 4 : 0);
-          for (let n = 1, t = 0; n <= N; n++)
-            for (let j = 0; j <= n; j++, t++) {
-              const i = n - j;
-              let v = σ * (σ < 0 && j % 2 ? -1 : 1) * (c[t] ?? 0);
-              if (cm?.c[`${i},${j}`]) v -= cm.c[`${i},${j}`] * (Rn / cm.norm) ** n;
-              out.push(v);
-            }
-          while (out.length && !out.at(-1)) out.pop();
-          xdat.set(k, [σ * Y0, out.length, Rn, ...out]);
+        const k0 = shift.has(doc.saved) ? doc.saved : [...shift.keys()][0];
+        const dv = shift.get(k0);
+        // (a plane is slid in itself to keep its aperture on the light instead; where the configurations' light moves
+        // otherwise, as a Wollaston's two beams, the saved configuration's decides, and the count below says if it matters)
+        if (dv && Math.hypot(...dv) > 1e-6 && !per[k0].rows.get(zi).plane) {
+          const c = add(was, dv);
+          const lo = lineOf(doc, zi, 'OBDC');
+          if (lo >= 0) {
+            const t = toks(doc.lines[lo]);
+            setTok(doc, lo, 1, like(t[1][0], c[0]));
+            setTok(doc, lo, 2, like(t[2][0], c[1]));
+          } else insertIn(doc, zi, `OBDC ${E12(c[0])} ${E12(c[1])}`, 'CLAP');
+          note(zi, { key: 'OBDC' });
         }
-        if (eType === 'XPOLYNOM') {
-          // its terms G(u, v) about the export's vertex, in the file's x, y: u_e = R00 u + R01 v + x0 / Rn, …
-          const xd = eD.lines.filter(l => l.startsWith('XDAT ')).map(l => num(l.split(' ')[2]));
-          const [nT, Rn, ...c] = xd;
-          const P = [];
-          let t = 0;
-          for (let n = 1; t < nT; n++)
-            for (let j = 0; j <= n && t < nT; j++, t++) (P[n - j] ??= [])[j] = c[t];
-          const N = P.length - 1;
-          const Pf = Array.from({ length: N + 1 }, (_, i) =>
-            Array.from({ length: N + 1 - i }, (_, j) => P[i]?.[j] ?? 0),
-          );
-          const Q = pAffine(
-            Pf,
-            [Rq[0][0], Rq[0][1], q.off[0] / Rn],
-            [Rq[1][0], Rq[1][1], q.off[1] / Rn],
-          ).map(r => r.map(v => σ * v));
-          if (Math.abs(Q[0][0]) > 1e-9)
-            warnings.push(`${who}: its freeform’s piston at the file’s vertex left out`);
-          const out = [];
-          for (let n = 1; n <= N; n++) for (let j = 0; j <= n; j++) out.push(Q[n - j]?.[j] ?? 0);
-          xdat.set(k, [out.length, Rn, ...out]);
+        // the rays it stops, then and now
+        const stops = (T, F, c) =>
+          T.filter(h => {
+            if (!h) return false;
+            const q = add(loc(F, h), c, -1);
+            const r = Math.hypot(...q);
+            return r > r1 || r < r0;
+          }).length;
+        let n = 0;
+        let m = 0;
+        for (const k of K) {
+          const { i, pt, F } = per[k].rows.get(zi);
+          for (const f of fieldsOf(k)) {
+            const ra = TA[k](f).map(T => T.length >= i && pt(T[i - 1].p));
+            const rd = TD[k](f).map(T => T.length >= i && pt(T[i - 1].p));
+            m += stops(ra, F, was);
+            n += stops(rd, now[k][zi], obdc(zi));
+          }
         }
-      }
-      // written: the type, then the values
-      const ty = [...new Set(types.values())];
-      if (ty.length > 1) warnings.push(`${who}: its type differs between configurations: written as one`);
-      if (ty.length && ty[0] !== type) {
-        setTok(doc, lineOf(doc, zi, 'TYPE'), 1, ty[0]);
-        note(zi, { key: 'TYPE' });
-      }
-      for (const { c, vals } of want.values()) setCell(doc, zi, c, vals, note);
-      const xs = [...xdat.entries()];
-      if (xs.length) {
-        const [k0, v] = xs.find(([k]) => k === doc.saved) ?? xs[0];
-        if (xs.some(([, w]) => w.length !== v.length || w.some((x, i) => !near(x, v[i], 1e-9))))
+        if (n > m)
           warnings.push(
-            `${who}: its freeform terms differ between configurations: written as configuration ${k0}’s`,
+            `${who}: its round aperture (CLAP) stops ${n} of the rays checked${m ? ` (the original ${m})` : ''}`,
           );
-        const had = linesOf(doc, zi, 'XDAT').map(li => +doc.lines[li].trim().split(/\s+/)[1]);
-        v.forEach((x, i) => {
-          if (lineOf(doc, zi, 'XDAT', i + 1) < 0) {
-            insertIn(doc, zi, `XDAT ${i + 1} ${E12(x)} 0 0 1.000000000000E+00 0.000000000000E+00 0 ""`);
-            note(zi, { key: 'XDAT', p: i + 1 });
-          } else setLde(doc, zi, { key: 'XDAT', p: i + 1 }, x, note);
-        });
-        for (const p of had) if (p > v.length) setLde(doc, zi, { key: 'XDAT', p }, 0, note);
       }
-      writeText(doc, zi, 'COMM', comm, who, warnings, note);
-      writeGlass(doc, zi, glass, who, warnings, note);
     }
 
     // ── the result, imported again and traced against the design ──
@@ -921,7 +1043,8 @@
     const text = docText(doc);
     const dev = {};
     if (changes.size) {
-      const back = fromZemax(text, { plane, keepDummies, glasses, fixed: false });
+      // (every chief-ray solve worked out again, the saved configuration's too: OpticStudio does on opening it)
+      const back = fromZemax(text, { plane, keepDummies, glasses, fixed: false, resolve: true });
       const E = {};
       if (back.configs)
         exportDesigns({ rows: back.rows, configs: back.configs }).forEach(

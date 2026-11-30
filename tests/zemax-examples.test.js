@@ -483,7 +483,7 @@ describe('Zemax import: what the example files needed', () => {
     assert.ok(more.warnings.some(w => /environment \(0 °C, 0 atm\)/.test(w)));
   });
 
-  test('solves and pickups that OpticStudio works out again in each configuration are named', () => {
+  test('solves that OpticStudio works out again in each configuration are named; pickups are worked out again too', () => {
     const cfg = (op, s, vals, extra = '') =>
       vals.map((v, k) => `${op} ${s} ${k + 1} ${v} 0 ${extra} 0 1 1 1 0 0 "" 0`);
     const txt = zmx(
@@ -512,10 +512,10 @@ describe('Zemax import: what the example files needed', () => {
       w.some(x => /^chief-ray solves on surfaces 4: worked out again/.test(x)),
       w.join('; '),
     );
-    assert.ok(
-      w.some(x => /^pickups on surfaces 5 \(thickness from 2\)/.test(x)),
-      w.join('; '),
-    );
+    assert.ok(!w.some(x => /^pickups/.test(x)), w.join('; '));
+    // surface 5 picks up surface 2's thickness, which configuration 2 changes: as OpticStudio, it follows
+    const t5 = k => O.fromZemax(txt, { config: k }).rows.find(r => r._zi === 5).t;
+    assert.deepEqual([t5(1), t5(2)], [5, 6]);
   });
 
   test('a chief-ray solve is worked out again in each configuration, as OpticStudio does: the file’s value in the saved one', () => {

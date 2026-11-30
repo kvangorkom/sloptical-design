@@ -5,14 +5,32 @@
   ('use strict');
   const { add, cross, dot, toL, unit, angleAt, foci, sag, bundle, start, trace } = Optics;
 
-  /** Centroid and RMS radius of 2D points, and the RMS spreads in x and y (rms² = rx² + ry²). */
-  function spot(pts) {
-    const m = pts.length;
-    const cx = pts.reduce((s, p) => s + p[0], 0) / m;
-    const cy = pts.reduce((s, p) => s + p[1], 0) / m;
-    const rx = Math.sqrt(pts.reduce((s, p) => s + (p[0] - cx) ** 2, 0) / m);
-    const ry = Math.sqrt(pts.reduce((s, p) => s + (p[1] - cy) ** 2, 0) / m);
+  /** Centroid and RMS radius of 2D points, and the RMS spreads in x and y (rms² = rx² + ry²); with weights w (one a
+   *  point), their weighted means. */
+  function spot(pts, w) {
+    const W = w ? w.reduce((s, v) => s + v, 0) : pts.length;
+    const mean = f => pts.reduce((s, p, k) => s + (w ? w[k] : 1) * f(p), 0) / W;
+    const cx = mean(p => p[0]);
+    const cy = mean(p => p[1]);
+    const rx = Math.sqrt(mean(p => (p[0] - cx) ** 2));
+    const ry = Math.sqrt(mean(p => (p[1] - cy) ** 2));
     return { cx, cy, rms: Math.hypot(rx, ry), rx, ry };
+  }
+
+  /** The spot of field f through surfaces S by Gaussian quadrature over the pupil (gaussPupil, radius a): on takes each
+   *  ray's states ([start, ...after each surface]) to its point ([x, y, …]) or null. → spot() weighted, with pts and w
+   *  (the points and their weights) and n; null when a ray doesn't get there (the quadrature is then no longer exact for
+   *  what does: the caller measures its grid instead). */
+  function quadSpot(S, f, a, on, rings = 6) {
+    const Q = Optics.gaussPupil(a, rings);
+    const pts = [];
+    for (const [x, y] of Q) {
+      const p = on([start(x, y, f, S.beam), ...trace(S, x, y, f)]);
+      if (!p) return null;
+      pts.push(p);
+    }
+    const w = Q.map(q => q[2]);
+    return { ...spot(pts, w), pts, w, n: pts.length };
   }
 
   /** Numerical aperture of a ray bundle with directions `us` in index n: n·sin(largest angle to the mean direction).
@@ -800,7 +818,8 @@
    *  (its states, [start, ...after each surface], → a point [x, y], or null where it doesn't get there; [x, y, dx, dy] to
    *  give its optical direction cosines too, n times the direction's components along x and y, which diffraction needs):
    *  spot() of the points (centroid, RMS radius, RMS spreads in x and y) and how many there were, or null with fewer than
-   *  two. Options:
+   *  two. The centroid and RMS sizes (and re) are by Gaussian quadrature (quadSpot: exact, quad true) when its rays all get
+   *  there, else the grid's; the profiles are always the grid's. Options:
    *    disp: the linear dispersion D (mm/µm, [x, y]: how far the chief ray's point walks per µm, from λ ± 10⁻⁴ λ; the grid's
    *      centroid where the chief ray is lost), its direction e and the RMS spread along it, re;
    *    fwhm: the full widths at half maximum to measure from the spot's own profile (not from its RMS): 'x', 'y', 'e' (the
@@ -821,7 +840,11 @@
       return fields.map(f => {
         const xy = go(Sl, f);
         if (xy.length < 2) return null;
+        // the sizes by Gaussian quadrature when its rays all get there (exact), else the grid's; profiles from the grid
+        const q = quadSpot(Sl, f, a, on);
         const sp = { ...spot(xy), n: xy.length };
+        if (q) Object.assign(sp, { cx: q.cx, cy: q.cy, rms: q.rms, rx: q.rx, ry: q.ry, quad: true });
+        const [qp, qw] = q ? [q.pts, q.w] : [xy, xy.map(() => 1)];
         let e = null;
         if (opt.disp) {
           const c = Sd.map(Sk => {
@@ -837,7 +860,8 @@
               e = sp.D.map(v => v / m);
               sp.e = e;
               sp.re = Math.sqrt(
-                xy.reduce((s, p) => s + ((p[0] - sp.cx) * e[0] + (p[1] - sp.cy) * e[1]) ** 2, 0) / xy.length,
+                qp.reduce((s, p, k) => s + qw[k] * ((p[0] - sp.cx) * e[0] + (p[1] - sp.cy) * e[1]) ** 2, 0) /
+                  qw.reduce((s, v) => s + v, 0),
               );
             }
           }
@@ -1145,6 +1169,7 @@
 
   Object.assign(Optics, {
     sagMap,
+    quadSpot,
     spotsVsLam,
     fwhm1,
     fwhm2,

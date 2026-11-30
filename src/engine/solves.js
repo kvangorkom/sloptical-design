@@ -403,7 +403,10 @@
     if (!h) return false;
     let L = toL(probe, add(h.p, pose.V, -1));
     let F = pose.F;
-    const round = !q.tor && !r.lines && !(r.apX > 0); // (turning about its own axis changes nothing but the clock)
+    // (turning about its own axis changes nothing but the clock. A curved one with a rectangular aperture turns too, the
+    // aperture's sides with it (its centre is put back by whoever places it): else the segment would be re-centred under
+    // the beam, the parent moved. A flat one slides in its plane instead, its sides kept)
+    const round = !q.tor && !r.lines && (!(r.apX > 0) || !!(q.c || q.A || q.F));
     const three = is3D(rows) || Math.abs(ex[0] - 1) > 1e-12;
     // a freeform stays where it is on the parent: its centre (by default the segment's, which is about to move) is pinned
     // in the pose's frame, then turned with the frame below (it then has a centre and turn of its own)
@@ -944,11 +947,17 @@
     const bundles = C.flatMap((c, k) => c.fields.flatMap(f => c.lambdas.map(l => ({ c: k, f, l }))));
     const sys0 = place();
     if (sys0.some(q => !q)) throw new Error('a configuration can’t be put where this one’s optics are');
-    const keep = bundles.map(({ c, f, l }) => {
-      const { rows: rs, S } = sys0[c];
-      const Sl = atWavelength(S, rs, l, lambda);
-      return P.filter(([x, y]) => trace(Sl, x, y, f).length === S.length);
-    });
+    // each bundle's pupil points that get there at the start: keep, the hexapolar pattern (profiles for FWHM and the RMS
+    // stage that starts it, beam radii, a lost chief ray's stand-in); keepQ, Gaussian quadrature ([x, y, w]) for an RMS
+    // merit, exact where the hexapolar pattern's rim ring weighs the edge ~15% too much
+    const arrive = Ps =>
+      bundles.map(({ c, f, l }) => {
+        const { rows: rs, S } = sys0[c];
+        const Sl = atWavelength(S, rs, l, lambda);
+        return Ps.filter(([x, y]) => trace(Sl, x, y, f).length === S.length);
+      });
+    const keep = arrive(P);
+    const keepQ = arrive(Optics.gaussPupil(a, 4));
     // the direction each bundle is measured along (none: round)
     const dmag = [];
     const dir = bundles.map(({ c: ci, f, l }, b) => {
@@ -1195,7 +1204,8 @@
         const { rows: rs, S } = sys[bundles[b].c];
         const Sl = atWavelength(S, rs, bundles[b].l, lambda);
         const pts = [];
-        for (const [x, y] of keep[b]) {
+        const K = kind === 'rms' && by === 'rms' ? keepQ[b] : keep[b]; // (FWHM's start: the RMS of its own rays)
+        for (const [x, y] of K) {
           const r = trace(Sl, x, y, bundles[b].f);
           if (r.length === S.length) pts.push(r.at(-1).loc);
           else if (!pen) return null;
@@ -1205,25 +1215,31 @@
         const nl = pts.length - ok.length;
         out.lost += nl;
         if (pen) extra.push(W * Math.sqrt(nl));
-        const c = ok.length ? [0, 1].map(k => ok.reduce((s, p) => s + p[k], 0) / ok.length) : [0, 0];
+        // weights (the quadrature's; 1 for the hexapolar pattern) of the rays that got there, and each residual's factor
+        // √(w n / Σw), so the sum of squares is n times the weighted mean square, as nv counts them
+        const w = K.map((q, m) => (pts[m] ? (q[2] ?? 1) : 0));
+        const Wt = w.reduce((s, v) => s + v, 0);
+        const fac = w.map(v => (Wt ? Math.sqrt((v * ok.length) / Wt) : 0));
+        const c = Wt ? [0, 1].map(k => pts.reduce((s, p, m) => s + (p ? w[m] * p[k] : 0), 0) / Wt) : [0, 0];
         const v = dir[b];
         if (!v) {
-          pts.forEach(p => out.push(p ? p[0] - c[0] : 0, p ? p[1] - c[1] : 0));
+          pts.forEach((p, m) => out.push(p ? fac[m] * (p[0] - c[0]) : 0, p ? fac[m] * (p[1] - c[1]) : 0));
           out.nv += 2 * ok.length;
           continue;
         }
         const k = scale[b];
-        const u = ok.map(p => (p[0] - c[0]) * v[0] + (p[1] - c[1]) * v[1]);
+        const ua = pts.map(p => (p ? (p[0] - c[0]) * v[0] + (p[1] - c[1]) * v[1] : 0));
+        const u = ua.filter((_, m) => pts[m]);
         // across: the RMS spread across the direction measured, past acrossT (mm), times acrossW, one more residual a
         // bundle (so a merit along the dispersion can't narrow the line by smearing it sideways, e.g. into a Wollaston's
         // other beam); kept out of the reported size
         if (acrossW && ok.length) {
-          const wv = ok.map(p => -(p[0] - c[0]) * v[1] + (p[1] - c[1]) * v[0]);
-          extra.push(acrossW * k * Math.max(0, Math.sqrt(wv.reduce((a, x) => a + x * x, 0) / wv.length) - acrossT));
+          const wv = pts.map(p => (p ? -(p[0] - c[0]) * v[1] + (p[1] - c[1]) * v[0] : 0));
+          const across = Math.sqrt(wv.reduce((a, x, m) => a + w[m] * x * x, 0) / Wt);
+          extra.push(acrossW * k * Math.max(0, across - acrossT));
         }
         if (kind === 'rms') {
-          let i = 0;
-          pts.forEach(p => out.push(p ? k * u[i++] : 0));
+          pts.forEach((p, m) => out.push(p ? k * fac[m] * ua[m] : 0));
           out.nv += ok.length;
           continue;
         }

@@ -534,6 +534,44 @@
       .flatMap(([, x]) => fan(a, n).map(([, y]) => [x, y]))
       .filter(([x, y]) => x * x + y * y <= a * a * (1 + 1e-9));
 
+  /** Gauss–Legendre nodes and weights on [0, 1] (n of them; the weights sum to 1). */
+  function gaussLegendre(n) {
+    const x = [];
+    const w = [];
+    for (let i = 1; i <= n; i++) {
+      let z = Math.cos((Math.PI * (i - 0.25)) / (n + 0.5));
+      let dp = 1;
+      for (let it = 0; it < 100; it++) {
+        let [p1, p2] = [1, 0];
+        for (let j = 1; j <= n; j++) [p1, p2] = [((2 * j - 1) * z * p1 - (j - 1) * p2) / j, p1];
+        dp = (n * (z * p1 - p2)) / (z * z - 1);
+        const dz = p1 / dp;
+        z -= dz;
+        if (Math.abs(dz) < 1e-15) break;
+      }
+      x.push((1 - z) / 2);
+      w.push(1 / ((1 - z * z) * dp * dp));
+    }
+    return [x, w];
+  }
+
+  /** Pupil samples for Gaussian quadrature over the pupil (radius a): `rings` rings at Gauss–Legendre nodes in ρ², each of
+   *  4 × rings rays equally spaced, half a step off the y axis (so a system symmetric about it is sampled alike either
+   *  side) → [x, y, w], the weights summing to 1. A weighted mean over them is the pupil's mean (uniform illumination) of
+   *  any polynomial in x, y up to degree 4 rings − 2, so an RMS spot whose ray errors are polynomials up to degree
+   *  2 rings − 1 comes out exact: 6 rings (144 rays) where a square grid of 317 is a few % high and the hexapolar pattern's
+   *  rim ring makes it ~15% high. Its rays don't reach the rim: drawing and profiles keep the grid. */
+  function gaussPupil(a, rings = 6) {
+    const [u, w] = gaussLegendre(rings);
+    const m = 4 * rings;
+    return u.flatMap((v, i) =>
+      Array.from({ length: m }, (_, k) => {
+        const t = (2 * Math.PI * (k + 0.5)) / m;
+        return [a * Math.sqrt(v) * Math.sin(t), a * Math.sqrt(v) * Math.cos(t), w[i] / m];
+      }),
+    );
+  }
+
   /** Pupil-grid bundle for field f: per ray, [start, ...state after each surface]. */
   const bundle = (S, a, n, f) => grid(a, n).map(([x, y]) => [start(x, y, f, S.beam), ...trace(S, x, y, f)]);
 
@@ -588,6 +626,7 @@
     traceDP,
     fan,
     grid,
+    gaussPupil,
     bundle,
     parseFields,
     fieldText,

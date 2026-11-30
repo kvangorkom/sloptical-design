@@ -6,7 +6,10 @@ view. The file is the same JSON that File ▸ Save writes: {"fields", "rays", "g
 each row with R, k, d, tilt, t, n, ap and optionally tiltY, clock, oa, solve, pivot and lock (the row format is described
 at the top of src/engine/trace.js, and solves and locks in src/engine/solves.js). Solves and focus locks run in the
 viewer on every change, so a script only sets the values it cares about. In a design with several configurations, "rows" is
-the active one (src/engine/configs.js describes the rest of the format).
+the active one (src/engine/configs.js describes the rest of the format). A file Sloptical Design saved may end with
+"versions" (its saved versions, src/engine/versions.js): read() and write() keep it as it is, so a script that reads,
+changes and writes the file leaves the history be, and the app keeps the script's design as a version of its own the next
+time it saves. A script that writes a design from scratch drops it.
 
 The viewer polls the file over http, the same way in every browser (Firefox, Safari, Chrome, Edge):
   • serve() (or `python3 optic_live.py serve file.json`) serves this folder and the file on localhost, and opens

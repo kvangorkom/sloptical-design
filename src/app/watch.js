@@ -39,6 +39,17 @@ const WQ = {
     f: 1,
     get: w => {
       const last = S.length - 1;
+      // by Gaussian quadrature (each λ alike) when every λ's rays get there, else the grids'
+      const qs = [S, ...BW.map(b => b.S)].map(Sl =>
+        Optics.quadSpot(Sl, sys.fields[w.fi], sys.rows[0].ap, r => r[last + 1]?.loc ?? null),
+      );
+      if (qs.every(Boolean))
+        return wSpot(
+          Optics.spot(
+            qs.flatMap(q => q.pts),
+            qs.flatMap(q => q.w),
+          ),
+        );
       const pts = [B[w.fi], ...BW.map(b => b.B[w.fi])].flatMap(Bf =>
         Bf.filter(r => r.length > last + 1).map(r => r[last + 1].loc),
       );
@@ -128,7 +139,7 @@ const WQ = {
     n: 'RMS spot on the plane',
     s: 1,
     f: 1,
-    get: w => wSpot(Optics.spot(wBeam(w).pl.map(q => q.xy)), false),
+    get: w => wSpot(wBeam(w).q ?? Optics.spot(wBeam(w).pl.map(q => q.xy)), false),
   },
   bwfe: {
     g: 'beam',
@@ -297,7 +308,10 @@ function wImg(fi) {
     return {
       σ,
       strehl: Math.exp(-((2 * Math.PI * σ) ** 2)),
-      sp: Optics.spot(st.map(q => q.loc)),
+      // (by Gaussian quadrature when its rays all get there, else the grid's)
+      sp:
+        Optics.quadSpot(S, sys.fields[fi], sys.rows[0].ap, r => r[S.length]?.loc ?? null) ??
+        Optics.spot(st.map(q => q.loc)),
       airy: (0.61e-3 * sys.lambda) / wSys().na,
     };
   })());
@@ -316,6 +330,10 @@ function wBeam(w) {
       AX[j].u,
     );
     const mx = k => pl.reduce((v, q) => v + q.xy[k], 0) / pl.length;
+    // the RMS spot on the plane by Gaussian quadrature when its rays all get there (else null: the grid's)
+    const q = Optics.quadSpot(S, sys.fields[w.fi], sys.rows[0].ap, r =>
+      r.length > j ? Optics.toPlane([r[j]], at(j, sAt), AX[j].u)[0].xy : null,
+    );
     const NA =
       pl.length > 1
         ? Optics.na(
@@ -329,6 +347,7 @@ function wBeam(w) {
       w: ww,
       R: ww ? ww.R - (sAt - ww.s0) : NaN,
       pl,
+      q,
       opd,
       rad: pl.length ? Math.max(...pl.map(q => Math.hypot(q.xy[0] - mx(0), q.xy[1] - mx(1)))) : NaN,
       fno: !(NA >= 0) ? '—' : NA < 1e-6 ? '∞' : nf(1 / (2 * NA)),

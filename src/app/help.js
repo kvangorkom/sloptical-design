@@ -137,6 +137,10 @@ function helpDialog(view = 'keys') {
       'several designs open at once: + adds one, click to switch, × closes; each keeps its own view and undo, and all come back after a reload.',
     ],
     [
+      'Versions',
+      'each Save keeps the design as a version in its file, after the design itself (File ▸ Options can turn this off). * beside its name (top bar, tab) means changes not yet saved. File ▸ Versions…, or a click on the name, lists them newest first: what changed from one to now or from the version before, a note to label it, Open in a tab, Revert to this (undo brings your changes back), Forget older. Where the file itself can be read (the desktop app; Chrome or Edge, saving to the file), Save reads it first: changes made to it elsewhere (another tab, a script, an editor) are kept as a version, not overwritten. Links and read-only pages carry the design only.',
+    ],
+    [
       'Images',
       'the Images box on a row marks where that plane (or the entrance pupil) is re-imaged through the system, in 3D too (folds out of the plane, compound-angle OAPs). Through tilted or off-axis optics an image is astigmatic: the bar sits midway between its two line images, with the stretch between them marked along the axis (its tooltip gives both). Dashed: virtual, or past the last surface, where the light never gets (an exit pupil behind the image, say).',
     ],

@@ -1,5 +1,5 @@
 // designs.js — designs: several open at once, one tab each. The active design lives in the globals (sys, file, view, hist); the others
-// are kept as {id, sys, file: {name, handle, saved}, view, hist, dirty}. Switching stores the active one and loads the other,
+// are kept as {id, sys, file: {name, handle, saved, versions, …}, view, hist, dirty}. Switching stores the active one and loads the other,
 // with its view and undo history. All are remembered in this browser (localStorage 'optic_docs'; undo history per design in
 // sessionStorage), so a reload brings back every tab. Open, Import Zemax and New design add a tab (reusing an untouched,
 // never-saved one); presets load into the current tab.
@@ -23,7 +23,12 @@ function activate(d) {
   if (d === doc) return;
   stash();
   doc = d;
-  Object.assign(file, { name: 'untitled.json', handle: null, saved: null, base: null, path: null }, d.file);
+  Object.assign(
+    file,
+    { name: 'untitled.json', handle: null, saved: null, base: null, path: null, versions: undefined },
+    { diskHash: null, vdirty: false, revert: undefined },
+    d.file,
+  );
   if (!d.hist)
     try {
       d.hist = JSON.parse(sessionStorage.getItem('optic_hist:' + d.id));
@@ -154,6 +159,7 @@ async function closeDesign(d) {
   const k = docs.indexOf(d);
   docs.splice(k, 1);
   idb.del(d.id);
+  idb.del(vKey(d.id)); // (its versions are in its file, if it was saved)
   try {
     sessionStorage.removeItem('optic_hist:' + d.id);
   } catch {}
@@ -181,6 +187,8 @@ function saveDocs(json) {
                 path: file.path,
                 saved: file.saved,
                 base: file.base,
+                diskHash: file.diskHash,
+                vdirty: file.vdirty,
                 view: view && { ...view, cam },
                 sys: json ? JSON.parse(json) : sys,
               }
@@ -190,6 +198,8 @@ function saveDocs(json) {
                 path: d.file.path,
                 saved: d.file.saved,
                 base: d.file.base,
+                diskHash: d.file.diskHash,
+                vdirty: d.file.vdirty,
                 view: d.view,
                 sys: d.sys,
               },
@@ -239,6 +249,8 @@ function restoreDocs() {
         saved: x.saved ?? null,
         base: x.base ?? null,
         path: x.path ?? null,
+        diskHash: x.diskHash ?? null, // (the file's design as last read or written: Save tells changes made elsewhere by it)
+        vdirty: !!x.vdirty, // (a version's note changed, not yet saved)
       };
       docs.push({
         id: x.id ?? newId(),
@@ -264,7 +276,7 @@ function restoreDocs() {
     update();
   } // a first visit: nothing changed yet
 }
-/** The tab strip: one tab per design (• unsaved, ● live), + for a new one. Click to switch; × or a middle click closes. */
+/** The tab strip: one tab per design (* unsaved, ● live), + for a new one. Click to switch; × or a middle click closes. */
 function renderTabs() {
   const el = $('tabs');
   const esc = t => String(t).replace(/[&<"]/g, c => `&#${c.charCodeAt(0)};`);
@@ -276,7 +288,7 @@ function renderTabs() {
         const dirty = on ? isDirty(JSON.stringify(sys), file) : d.dirty;
         const path = on ? file.path : d.file.path;
         return (
-          `<div class="tab" role="tab" aria-selected="${on}" data-id="${d.id}" title="${esc(path ?? name)}${dirty ? ' (unsaved changes)' : ''}"><button data-go="${d.id}">${esc(name.replace(/\.json$/, ''))}${dirty ? ' <span class="dirty">•</span>' : ''}${live.on && live.doc === d.id ? ' <span class="live">●</span>' : ''}</button>` +
+          `<div class="tab" role="tab" aria-selected="${on}" data-id="${d.id}" title="${esc(path ?? name)}${dirty ? ' (unsaved changes)' : ''}"><button data-go="${d.id}">${esc(name.replace(/\.json$/, ''))}${dirty ? '<span class="dirty">*</span>' : ''}${live.on && live.doc === d.id ? ' <span class="live">●</span>' : ''}</button>` +
           `<button class="tabX" data-close="${d.id}" aria-label="Close ${esc(name)}" title="Close">×</button></div>`
         );
       })

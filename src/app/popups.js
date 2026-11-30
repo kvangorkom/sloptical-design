@@ -439,14 +439,21 @@ function renderPop(p, sub) {
     }
   }
   const multi = mode === 'spot' && BW.length && !back; // other wavelengths too: each in its colour
-  // the rays drawn for fields fis: a dataset { fi, l, st, col } per field and wavelength
+  // a spot's sizes by Gaussian quadrature over the pupil (Optics.quadSpot: exact) when its rays all get here, else (q null)
+  // the drawn grid's
+  const qOn = surf
+    ? r => r[i + 1] && xyOf(r[i + 1])
+    : r => (r.length > j + 1 ? Optics.toPlane([r[j]], pQ, pU)[0].xy : null);
+  const qSpot = (fi, Sl) =>
+    mode === 'spot' && !back ? Optics.quadSpot(Sl, F[fi], sys.rows[0].ap, qOn) : null;
+  // the rays drawn for fields fis: a dataset { fi, l, st, col, q } per field and wavelength
   const dsOf = fis => [
     ...(!multi || LsV.includes(sys.lambda)
-      ? fis.map(fi => ({ fi, l: sys.lambda, st: samp(fi), col: fc(fi) }))
+      ? fis.map(fi => ({ fi, l: sys.lambda, st: samp(fi), col: fc(fi), q: qSpot(fi, S) }))
       : []),
     ...(multi
       ? BW.filter(w => LsV.includes(w.l)).flatMap(w =>
-          fis.map(fi => ({ fi, l: w.l, st: sampW(w, fi), col: lamCol(w.l) })),
+          fis.map(fi => ({ fi, l: w.l, st: sampW(w, fi), col: lamCol(w.l), q: qSpot(fi, w.S) })),
         )
       : []),
   ];
@@ -631,7 +638,7 @@ function renderPop(p, sub) {
     let psX = xy && ps ? plate(fi, 0) : 0;
     const size = d => {
       if (!d.st.length) return 'no rays';
-      const m = Optics.spot(d.st.map(q => q.xy));
+      const m = d.q ?? Optics.spot(d.st.map(q => q.xy));
       return xy ? spotSizeXY(m.rx, m.ry, sys.fwhm, U, [psX, ps]) : spotSize(m.rms, sys.fwhm, U, ps);
     };
     hit((x, y) =>

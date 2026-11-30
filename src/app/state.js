@@ -290,32 +290,41 @@ function showBeam() {
   $('lambda').value = (sys.lambdas ?? [sys.lambda]).join(', ');
 }
 
+/** Design o (as a file holds it) complete, as load() takes it in: defaults for what it leaves out (the display ones as in
+ *  `was`, the design open before), every row's fields, older saves' pivots. A copy; o is untouched. */
+function asLoaded(o, was) {
+  const s = {
+    lambda: 0.55,
+    airy: true,
+    fields: [0],
+    rays: 9,
+    grid: 21,
+    view: was?.view ?? 'cones', // (beams as cones unless the design says rays)
+    full: was?.full ?? true,
+    aoi: was?.aoi ?? false,
+    shapes: [],
+    watch: [],
+    ...structuredClone(o),
+  };
+  delete s.versions; // (a file's saved versions are its file's, never the design's: files.js)
+  const full = rows => rows.map((r, i) => (i ? { ...DEF, ...r } : { R: 0, ...r }));
+  s.rows = full(s.rows); // view survives preset loads
+  if (s.configs) s.configs.rows = full(s.configs.rows); // (every configuration's rows complete too)
+  s.rows.forEach(r => {
+    if (r.pivot !== undefined && typeof r.pivot !== 'object') r.pivot = { at: r.pivot, ref: 0 };
+  }); // older saves
+  return s;
+}
 function load(o, keepView) {
   if (sys) {
     hideLock();
     hideJog();
   }
   good = null; // popovers belong to the system being replaced (close them while it is still whole); a new baseline for the guard
-  sys = {
-    lambda: 0.55,
-    airy: true,
-    fields: [0],
-    rays: 9,
-    grid: 21,
-    view: sys?.view ?? 'cones', // (beams as cones unless the design says rays)
-    full: sys?.full ?? true,
-    aoi: sys?.aoi ?? false,
-    shapes: [],
-    watch: [],
-    ...structuredClone(o),
-  };
+  sys = asLoaded(o, sys);
   if (!keepView || !sys.shapes[shSel]) selectShape(null);
-  const full = rows => rows.map((r, i) => (i ? { ...DEF, ...r } : { R: 0, ...r }));
-  sys.rows = full(sys.rows); // view survives preset loads
-  if (sys.configs) sys.configs.rows = full(sys.configs.rows); // (every configuration's rows complete too)
-  sys.rows.forEach(r => {
-    if (r.pivot !== undefined && typeof r.pivot !== 'object') r.pivot = { at: r.pivot, ref: 0 };
-  }); // older saves
+  // fixed hardware placed afresh on opening (what a save holds of it is derived, and may be an older placement's)
+  if (!hist.lock) Optics.replaceConfigs(sys);
   beamIn();
   showBeam();
   $('rays').value = sys.rays;

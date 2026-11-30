@@ -16,7 +16,7 @@
   </head>
   <body>
     <header>
-      <b>Sloptical Design</b><span id="docName" title="Current file (• unsaved changes)"></span
+      <b>Sloptical Design</b><span id="docName" title="Current file (* unsaved changes)"></span
       ><span id="roBadge" hidden></span
       ><span id="roCfg" hidden
         ><button
@@ -45,6 +45,12 @@
             Open…<kbd data-k="O"></kbd></button
           ><button role="menuitem" data-f="save">Save<kbd data-k="S"></kbd></button>
           <button role="menuitem" data-f="saveas">Save as…<kbd data-k="⇧S"></kbd></button
+          ><button
+            role="menuitem"
+            data-f="versions"
+            title="Every version of this design saved in its file: what each changed, to open in a tab or revert to"
+          >
+            Versions…</button
           ><button
             role="menuitem"
             data-f="link"
@@ -653,6 +659,16 @@
             open it when the mouse is over it</label
           >
         </fieldset>
+        <fieldset class="opts">
+          <legend>Saved files</legend>
+          <label
+            title="Each Save adds the design as a version, kept in the file after the design (File ▸ Versions). Off: files are written as the design alone, and the versions they had are left out"
+            ><input id="oVers" type="checkbox" /> Keep every saved version in the file</label
+          >
+          <label title="The oldest are dropped past this (each version is usually a few hundred bytes)"
+            >at most <input id="oVmax" type="number" min="1" step="1" style="width: 7ch" /> versions</label
+          >
+        </fieldset>
         <p class="note">
           Options apply to the view in this browser (every design), and are remembered. PDF figures always use
           plain transparency.
@@ -782,6 +798,40 @@
       </form>
     </dialog>
 
+    <dialog id="verDlg" aria-labelledby="verH">
+      <form method="dialog">
+        <h2 id="verH">Versions</h2>
+        <p id="verNote"></p>
+        <div id="verMain">
+          <div id="verSide">
+            <div id="verList" role="listbox" aria-label="Saved versions"></div>
+            <label id="verNoteL" title="A label for this version, written with the next save"
+              >Note <input id="verNoteIn" spellcheck="false" placeholder="e.g. sent to vendor"
+            /></label>
+          </div>
+          <div id="verRight">
+            <label id="verVsL"
+              >Changes <select id="verVs">
+                <option value="now">from it to now</option>
+                <option value="prev">it made (from the version before)</option>
+              </select></label
+            >
+            <p id="verSum"></p>
+            <div id="verBody"></div>
+          </div>
+        </div>
+        <menu>
+          <button type="button" id="verForget" title="Leave out every version saved before this one (from the next save on)">
+            Forget older</button
+          ><button type="button" id="verOpen" title="This version in a tab of its own, to look at beside this one">
+            Open in a tab</button
+          ><button type="button" id="verRevert" title="Put this design back as this version (undo brings your changes back)">
+            Revert to this</button
+          ><button value="ok" class="primary">Close</button>
+        </menu>
+      </form>
+    </dialog>
+
     <dialog id="closeDlg" aria-labelledby="closeH">
       <form method="dialog">
         <h2 id="closeH">Close this design?</h2>
@@ -819,6 +869,7 @@
     <script src="src/engine/configs.js"></script>
     <script src="src/engine/zmxedit.js"></script>
     <script src="src/engine/shapes.js"></script>
+    <script src="src/engine/versions.js"></script>
     <script src="src/app/view3d.js"></script>
     <script src="src/app/pdf.js"></script>
     <script src="src/app/zip.js"></script>

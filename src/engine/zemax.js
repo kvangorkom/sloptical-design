@@ -113,7 +113,8 @@
    *  as it is, as a Zernike Standard Sag (SZERNSAG; PARM 9, 10 its centre, a turn folded into each cos/sin pair, its even
    *  terms PARM 1–8); an XY set as an Extended Polynomial (XPOLYNOM), which has neither centre nor piston: re-expanded about
    *  the vertex, over a radius reaching from it past the old one's edge, its even terms folded in, and its piston moved into
-   *  the vertex. (Odd terms, a toroid: not written; see ffNote.) */
+   *  the vertex. (Odd terms, a toroid: not written; see ffNote.) A freeform in the tangent frame is an OFFAXISCF where
+   *  it can be one (oacf), else refitted in the parent's frame (an Extended Polynomial). */
   function ffOut(s, g) {
     if (!s.F || s.gk) return null;
     const E = v => (+v).toExponential(15);
@@ -121,24 +122,36 @@
     const ff = s.ff;
     const A = s.A ?? [];
     if (s.F.tan) {
-      // in the tangent frame: an Off-Axis Conic Freeform (OFFAXISCF) where it is one (a conic's, centred on its y axis,
-      // to order 20), written in that frame (its piston moved into its origin, along the normal): XDAT 1 Y0, 2 the
-      // number of terms, 3 the radius, 4 on the terms; else refitted in the parent's frame (see ffParent, ffNote)
+      // in the tangent frame: an Off-Axis Conic Freeform (OFFAXISCF) where it is one (a conic's, to order 20), written in
+      // that frame (its piston moved into its origin, along the normal): XDAT 1 Y0, 2 the number of terms, 3 the radius,
+      // 4 on the terms; else refitted in the parent's frame (see ffParent, ffNote). OFFAXISCF's centre is on its parent's
+      // y axis: one off it (a freeform turned with its parent's clock, as fixed hardware places it in another
+      // configuration) is written in the parent's frame clocked about its axis until it is (the same surface: the parent
+      // is round), the frame's x laid on the plane from that, the terms turned to it
       const F = s.F;
       if (oacf(s)) {
-        const G = F.P.map(r => r.map((v, j) => g * (g < 0 && j % 2 ? -v : v)));
-        const p0 = F.P[0][0];
+        let { T, n, ex, ey } = F.tan;
+        let [y0, P] = [F.y0, F.P];
+        if (Math.abs(F.x0) > 1e-12 * (1 + F.Rn)) {
+          y0 = (F.y0 < 0 ? -1 : 1) * Math.hypot(F.x0, F.y0);
+          const x = [F.y0 / y0, -F.x0 / y0, 0]; // (the clocked parent's x: (x0, y0) on its y axis, at y0)
+          const ex2 = unit(add(x, n, -dot(x, n)));
+          const ey2 = cross(n, ex2);
+          P = pAffine(P, [dot(ex2, ex), dot(ey2, ex), 0], [dot(ex2, ey), dot(ey2, ey), 0]);
+          [ex, ey] = [ex2, ey2];
+        }
+        const G = P.map(r => r.map((v, j) => g * (g < 0 && j % 2 ? -v : v)));
+        const p0 = P[0][0];
         G[0][0] = 0;
         let D = 0;
         G.forEach((r, i) => r.forEach((v, j) => v && (D = Math.max(D, i + j))));
         const terms = [];
-        for (let n = 1; n <= D; n++) for (let j = 0; j <= n; j++) terms.push(G[n - j]?.[j] ?? 0);
-        const { T, n, ex, ey } = F.tan;
+        for (let k = 1; k <= D; k++) for (let j = 0; j <= k; j++) terms.push(G[k - j]?.[j] ?? 0);
         return {
           type: 'OFFAXISCF',
           dz: 0,
           frame: { V: add(s.V, toW(s, add(T, n, p0))), X: toW(s, ex), Y: toW(s, ey), Z: toW(s, n) },
-          lines: [X(1, g * F.y0), X(2, terms.length), X(3, F.Rn), ...terms.map((v, t) => X(t + 4, v))],
+          lines: [X(1, g * y0), X(2, terms.length), X(3, F.Rn), ...terms.map((v, t) => X(t + 4, v))],
         };
       }
       return ffOut({ ...s, ff: { ...ff, type: 'xy' }, F: ffParent(s) }, g);
@@ -201,10 +214,9 @@
       lines: [X(1, terms.length), X(2, Rn), ...terms.map((v, t) => X(t + 3, v))],
     };
   }
-  /** Whether a tangent-frame freeform is written as an Off-Axis Conic Freeform: on a conic (no terms, no toroid), its
-   *  centre on the parent's y axis, to order 20. */
-  const oacf = s =>
-    !!s.F?.tan && !s.A && !s.tor && Math.abs(s.F.x0) < 1e-12 * (1 + s.F.Rn) && s.F.P.length <= 21;
+  /** Whether a tangent-frame freeform is written as an Off-Axis Conic Freeform: on a conic (no terms, no toroid: round,
+   *  so its centre can be put on the parent's y axis by clocking), to order 20. */
+  const oacf = s => !!s.F?.tan && !s.A && !s.tor && s.F.P.length <= 21;
   /** What a .zmx can't say of rows' freeforms: one with a toroid's sweep, or odd asphere terms; an XY set past order 20.
    *  '' when nothing. */
   function ffNote(rows, fields = [0]) {
@@ -1161,6 +1173,27 @@
           else if (z.GLAS?.[0]?.[0] !== g) z.GLAS = [glassOf(g) ?? [g]];
         }
       }
+    // pickups (PPAR p from scale offset column, PZUP from scale offset column) whose source an operand changed here:
+    // OpticStudio works them out again in each configuration (in surface order, so a pickup of a pickup follows); one
+    // an operand sets itself keeps that value
+    const set = new Set();
+    for (const a of head.THIC ?? []) if (+a[1] === k) set.add(a[0] + ' t');
+    for (const a of head.PRAM ?? []) if (+a[1] === k) set.add(a[0] + ' ' + a[4]);
+    const changed = new Set(set);
+    const parm = (z, p) => +(z?.PARM?.find(q => +q[0] === p)?.[1] ?? 0);
+    for (const z of [...Z].sort((a, b) => a.i - b.i)) {
+      for (const a of z.PPAR ?? []) {
+        const [p, from, col] = [+a[0], +a[1], +a[4] || +a[0]];
+        if (from < 0 || set.has(`${z.i} ${p}`) || !changed.has(`${from} ${col}`)) continue;
+        const v = +a[2] * parm(at(from), col) + +(a[3] ?? 0);
+        z.PARM = [...(z.PARM ?? []).filter(q => +q[0] !== p), [String(p), String(v)]];
+        changed.add(`${z.i} ${p}`);
+      }
+      const a = z.PZUP?.[0];
+      if (!a || +(a[3] ?? 0) || set.has(z.i + ' t') || !changed.has(+a[0] + ' t')) continue;
+      z.DISZ = [[String(+a[1] * +(at(+a[0])?.DISZ?.[0]?.[0] ?? 0) + +(a[2] ?? 0))]];
+      changed.add(z.i + ' t');
+    }
   }
   /** Curvatures solved from a thickness: OpticStudio's pickup of a radius from another surface's thickness column
    *  (CURV c 0 p s 2: c = s / thickness; R = thickness / s, e.g. −2 × the distance from a focus for an OAP collimating
@@ -1256,38 +1289,18 @@
       warnings.add(
         `not imported per configuration (each has the saved one's): ${skipped.join(', ')} in the multi-configuration editor`,
       );
-    // solves and pickups: OpticStudio works them out again in each configuration. A coordinate break's chief-ray solve
-    // (PPAR p -1 …) is done so here too (see fromZemax; where it can't be, that configuration says so); a pickup (PPAR p
-    // from scale offset column, PZUP from scale offset) keeps the saved value, which matters where the configurations
-    // change what it picks up.
-    const varied = new Set(); // 'surface thickness' / 'surface parameter' that the configurations change
-    for (const [op, ls] of mceOps(head, n))
-      if (op === 'THIC' || op === 'PRAM') {
-        const by = {};
-        for (const a of ls) (by[op === 'THIC' ? a[0] + ' t' : a[0] + ' ' + a[4]] ??= new Set()).add(+a[2]);
-        for (const [k, v] of Object.entries(by)) if (v.size > 1) varied.add(k);
-      }
+    // solves and pickups: OpticStudio works them out again in each configuration, and so does the import (pickups in
+    // mceApply). A coordinate break's chief-ray solve (PPAR p -1 …) is named (see fromZemax; where it can't be done, that
+    // configuration says so).
     const solves = [];
-    const picks = [];
     for (const b of txt.split(/\r?\n(?=SURF )/)) {
       const si = /^SURF (\d+)/.exec(b)?.[1];
-      if (!si) continue;
-      for (const m of b.matchAll(/^\s+(PPAR|PZUP) (.*)$/gm)) {
-        const a = m[2].trim().split(/\s+/);
-        if (m[1] === 'PPAR' && a[1] === '-1') solves.push(si);
-        else if (m[1] === 'PPAR' && varied.has(`${a[1]} ${+a[4] || a[0]}`))
-          picks.push(`${si} (parameter ${a[0]} from ${a[1]})`);
-        else if (m[1] === 'PZUP' && varied.has(`${a[0]} t`)) picks.push(`${si} (thickness from ${a[0]})`);
-      }
+      if (si && /^\s+PPAR \d+ -1 /m.test(b)) solves.push(si);
     }
     const uniq = a => [...new Set(a)].join(', ');
     if (solves.length)
       warnings.add(
         `chief-ray solves on surfaces ${uniq(solves)}: worked out again in each configuration, following its own light, as OpticStudio does`,
-      );
-    if (picks.length)
-      warnings.add(
-        `pickups on surfaces ${uniq(picks)} keep the saved configuration's values, though the configurations change what they pick up`,
       );
     // the pool: every configuration's rows by the file's surface, in its order (the pupil first)
     const id = r => (r._zi === undefined ? 'p' : 'z' + r._zi);

@@ -40,7 +40,8 @@ function importZmx(txt, name, plane = 'auto', flip = {}) {
     // the file it came from (its text kept in this browser), for File ▸ Export Zemax into the original
     source: { name, hash: zmxKeep(txt), plane, keepDummies: $('zinDummy').checked, utf16: zin.utf16 },
   });
-  Object.assign(file, { name: base + '.json', handle: null, saved: null, path: null });
+  Object.assign(file, { name: base + '.json', handle: null, saved: null, path: null, diskHash: null, vdirty: false });
+  if (!again) setVersions(null); // (a design of its own: no versions yet)
   if (!again) resetHist();
   update();
   const li = x => `<li>${x.replace(/[&<]/g, c => (c === '&' ? '&amp;' : '&lt;'))}</li>`;

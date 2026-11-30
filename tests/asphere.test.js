@@ -258,7 +258,9 @@ describe('optimizeAsph', () => {
       return y(0.55) - y(0.45);
     };
     near(spread(o.rows), spread(rows), 0.01 * spread(rows), 'spectrum');
-    near(o.rows.at(-2).t, 200, 0.1, 'focus');
+    // (refocused by the exact RMS, Gaussian quadrature: a dense grid's RMS is least there too, 32.30 µm against 33.30 µm
+    // at the paraxial 200)
+    near(o.rows.at(-2).t, 199.77, 0.02, 'focus');
     assert.ok(o.after <= o.before, `${o.before} → ${o.after}`);
   });
 });
