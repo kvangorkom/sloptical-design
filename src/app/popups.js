@@ -1,13 +1,15 @@
 // popups.js — popups: footprint / spot / WFE for a surface or for a probe plane anywhere along the beam
 // `hov` follows the cursor; clicking pins it. Dragging a pinned popup docks it: it stays open, updates live with every
 // edit, and a fresh hover popup takes its place. Any number can be docked; × closes one.
-// Footprint: all fields overlaid (surface: segment-centred, with clear aperture). Spot: one panel per field, centroid-relative,
+// Footprint: all fields and wavelengths overlaid (surface: segment-centred, with clear aperture; as on Spot, the reference
+// wavelength in the fields' colours, another in its own). Spot: one panel per field, centroid-relative,
 // with RMS radius and optional Airy disk (one per wavelength, 0.61 λ/NA); pinned, also spot size against wavelength beside it
 // (spotLam). WFE: OPD over the entrance pupil after removing
 // piston, tilt and the best-fit sphere; a row of panels per wavelength, in its own waves. A pinned popup's chips choose
-// which fields (p.off: the ones hidden) and, on Spot and WFE, which wavelengths (p.offL) it shows; with configurations,
-// which of them (p.cfgs, by id; none chosen: the active one), each traced in its own rows and beam: on Footprint and Spot
-// their rays on the same plots, in the active one's frame; on WFE and Fringes a block of plots each, side by side.
+// which fields (p.off: the ones hidden) and, on Footprint, Spot and WFE, which wavelengths (p.offL) it shows; with
+// configurations, which of them (p.cfgs, by id; none chosen: the active one), each traced in its own rows and beam: on
+// Footprint and Spot their rays on the same plots, in the active one's frame; on WFE and Fringes a block of plots each,
+// side by side.
 // A surface's WFE and ROC describe the beam leaving it (arriving, for the last surface). The ROC is signed: + converging.
 /** The colour wavelength l is drawn in for field fi, as in the layout: the reference wavelength in the field's colour,
  *  another in its own. */
@@ -394,7 +396,7 @@ function renderPop(p, sub) {
     q('.popM [data-m="sag"]').hidden = !sagOn;
     const chips = q('.popF');
     const fChips = F.length > 1;
-    const lChips = LsU.length > 1 && (mode === 'spot' || mode === 'wfe');
+    const lChips = LsU.length > 1 && (mode === 'footprint' || mode === 'spot' || mode === 'wfe');
     const cChips = !!C;
     chips.hidden = !on || values || mode === 'sag' || mode.startsWith('ext:') || !(fChips || lChips || cChips);
     if (!chips.hidden)
@@ -438,7 +440,8 @@ function renderPop(p, sub) {
       return place(p);
     }
   }
-  const multi = mode === 'spot' && BW.length && !back; // other wavelengths too: each in its colour
+  // other wavelengths too: each in its colour
+  const multi = (mode === 'spot' || mode === 'footprint') && BW.length && !back;
   // a spot's sizes by Gaussian quadrature over the pupil (Optics.quadSpot: exact) when its rays all get here, else (q null)
   // the drawn grid's
   const qOn = surf
