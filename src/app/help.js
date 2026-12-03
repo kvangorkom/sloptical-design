@@ -88,7 +88,7 @@ function helpDialog(view = 'keys') {
     ],
     [
       'Off-axis ∠°',
-      'in the off-axis cell’s popover, give it as the parent’s normal angle instead of a height: 90° puts the beam on an ellipsoid’s equator, and past 90° on its far half; any tilt works.',
+      'in the off-axis cell’s popover, give it as the parent’s normal angle instead of a height: 90° puts the beam on an ellipsoid’s equator, and past 90° on its far half; any tilt works. Back to a height, a far-half segment is described from the ellipsoid’s other vertex (the same R and k, its tilt turned round).',
     ],
     [
       'Stigmatic',

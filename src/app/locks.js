@@ -259,7 +259,7 @@ $('oaRow').onclick = e => {
     // (other configurations convert theirs as update writes it back: offAxisOthers)
     return toast(
       m === 'height'
-        ? `${label(ri - 1)}: no height reaches past 90°`
+        ? `${label(ri - 1)}: at 90° (its ellipsoid’s equator) no height holds it: move it off 90° first`
         : !r.R
           ? `${label(ri - 1)} is flat: it has no normal angle`
           : `${label(ri - 1)} has asphere terms, a toroid’s Rx or a freeform: a segment placed by angle is a pure conic`,

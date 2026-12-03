@@ -72,7 +72,7 @@ function asphNo(ri) {
   const r = sys.rows[ri];
   if (r.type === 'paraxial') return 'An ideal lens has no surface shape.';
   if (r.oa === 'angle') return 'Not for a segment placed by its normal angle: give its off-axis as a height.';
-  if ($('stig').checked && Optics.stigmatic(S, ri - 1) && !Optics.asphA(r.asph) && !isTor(r) && !r.ff)
+  if ($('stig').checked && Optics.stigmatic(S, ri - 1) && Optics.bare(r))
     return 'Stigmatic is on and this mirror images perfectly as a pure conic: turn Stigmatic off to add terms.';
   return '';
 }
