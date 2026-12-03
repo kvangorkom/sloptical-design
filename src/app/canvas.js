@@ -567,14 +567,18 @@ function pinAt(tg, ri, St = S) {
  *  and its shape (R, k, off-axis, tilt) solved from those. Holding foci, the image is held in the room, where the light
  *  really converges (seen through flats on the way, which are then held in the room too). Following, the image rides with
  *  the mirror: it keeps its place relative to where the beam hits it, so moving or turning the mirror carries it along. A
- *  plain plane at the image becomes its focal plane (a focus solve on its distance in). Returns whether it was locked. */
+ *  plain plane at the image becomes its focal plane (a focus solve on its distance in). Both foci are the beam's in the
+ *  mirror's own fold plane (Optics.inFocus), so with an astigmatic beam in, its image is where that line focus goes. What
+ *  cleared terms left on it is dropped (Optics.bare): its R may then vary without an Rx left behind making it a toroid.
+ *  Returns whether it was locked. */
 function stigLock(ri, St, rows = sys.rows, mode = stigMode()) {
   const i = ri - 1;
   const r = rows[ri];
   if (r.type !== 'mirror' || !r.R || r.ball || r.lock?.f1 || r.lock?.f2 || !St[i]) return false; // (a caliball stays a sphere)
-  const fin = Optics.inFocus(St, i);
-  const img = Optics.inFocus(St, i + 1);
+  const fin = Optics.inFocus(St, i, i);
+  const img = Optics.inFocus(St, i + 1, i);
   if (!fin && !img) return false; // collimated in and out: nothing to image
+  Optics.bare(r, true);
   const hold = mode !== 'follow';
   const real = img && Optics.realImage(St, i, img);
   const image = () =>
@@ -704,8 +708,10 @@ function stigCarry() {
   const { add, dot, cross, turn, unit, poseOf, fromRide, toRide, inFocus, applySolves } = Optics;
   return () => {
     const Sr = Optics.build(ref);
+    const Sn = Optics.build(R); // (as edited: a plane given an index starts a plate, which moves as one piece too)
+    const back = (S, j) => S[j - 1].nOut === S[e - 1].nIn;
     let j = e; // the last surface of the element edited
-    while (j < R.length - 1 && Sr[j - 1].nOut !== Sr[e - 1].nIn) j++;
+    while (j < R.length - 1 && !(back(Sr, j) && back(Sn, j))) j++;
     let T = p => p; // where a point in the room goes (holding: nowhere)
     let Tu = v => v; // and a direction
     let Te = p => p; // a surface of the element itself

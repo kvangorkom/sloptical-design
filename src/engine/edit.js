@@ -3,23 +3,8 @@
 (function engineEdit(Optics) {
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(engineEdit)); // (extensions' worker rebuilds the engine from these)
   ('use strict');
-  const {
-    add,
-    dot,
-    euler,
-    rot,
-    turn,
-    unit,
-    angleAt,
-    atAngle,
-    sag,
-    asphA,
-    build,
-    lstsq,
-    unvary,
-    fromRide,
-    toRide,
-  } = Optics;
+  const { add, dot, euler, rot, turn, unit, angleAt, atAngle, sag, build, lstsq, unvary, fromRide, toRide } =
+    Optics;
   /** Row ri's riding image pin (an image that moves with the mirror), or null. */
   const ridePin = (rows, ri) => [rows[ri]?.lock?.f1, rows[ri]?.lock?.f2].find(t => t?.ride) ?? null;
   /** After an edit that moved surface s by `move` (a function of world points), carry its riding image along: it goes
@@ -206,17 +191,18 @@
    *  has no angle: then nothing changes and it returns false. Nor does a surface with asphere terms or a toroid's Rx take an
    *  angle: a segment placed by angle is a pure conic (build ignores both), so they would vanish, and come back with a height.
    *  A row given by angle that has them anyway (made so before that was refused) drops them as it takes a height: they never
-   *  shaped it, and kept they would reshape it now. With configurations, writeBack converts the others' (configs.js
-   *  offAxisOthers). */
+   *  shaped it, and kept they would reshape it now. What clearing them left (Optics.bare) doesn't refuse an angle: it is
+   *  dropped. With configurations, writeBack converts the others' (configs.js offAxisOthers). */
   function offAxisAs(rows, ri, mode) {
     const r = rows[ri];
     const c = r.R ? 1 / r.R : 0;
     const now = r.oa === 'angle' ? 'angle' : 'height';
     if (now === mode) return true;
     if (mode === 'angle') {
-      if (asphA(r.asph) || typeof r.Rx === 'number' || Optics.hasFF(r)) return false;
+      if (!Optics.bare(r)) return false;
       const th = angleAt(c, r.k, r.d, sag(c, r.k, r.d * r.d));
       if (!c || !isFinite(th)) return false;
+      Optics.bare(r, true);
       r.d = th;
       r.oa = 'angle';
       return true;

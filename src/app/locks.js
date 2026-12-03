@@ -254,7 +254,7 @@ $('oaRow').onclick = e => {
   commit();
   const ri = +jt.closest('tr').dataset.i;
   const r = sys.rows[ri];
-  const dormant = r.oa === 'angle' && (r.asph || typeof r.Rx === 'number' || r.ff); // (terms a segment by angle ignored: dropped)
+  const dormant = r.oa === 'angle' && !Optics.bare(r); // (terms a segment by angle ignored: dropped)
   if (!Optics.offAxisAs(sys.rows, ri, m))
     // (other configurations convert theirs as update writes it back: offAxisOthers)
     return toast(
