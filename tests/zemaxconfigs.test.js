@@ -284,6 +284,34 @@ describe('Zemax: what differs between configurations, as OpticStudio would hold 
     D.forEach((d, ci) => sameRays(d.rows, importedRows(back, ci), 1e-9, d.name));
   });
 
+  test('a crystal straight into another (no surface between): the first closed by a BIRE_OUT where the second begins', () => {
+    const lam = 0.5875618;
+    const [o, e] = [glasses.XTAL.sell, glasses['XTAL-E'].sell];
+    const [no, ne] = [o, e].map(s => O.sellN(s, lam));
+    const X = { n: no, sell: o };
+    const E = cax => ({ n: ne, sell: e, no, sellO: o, cax });
+    const DEF = { name: '', type: 'refract', R: 0, k: 0, d: 0, tilt: 0, n: 1, ap: 0 };
+    const rows = (w1, w2) => [
+      { R: 0, t: 10, ap: 2, lam, id: 'p' },
+      { ...DEF, name: 'W1', ...w1, t: 5, id: 'w1' },
+      { ...DEF, name: 'W2', ...w2, tiltY: 35, t: 5, id: 'w2' }, // (the interface: W1's crystal straight into W2's)
+      { ...DEF, name: 'Back', t: 50, id: 'w3' },
+      { ...DEF, name: 'Mirror', type: 'mirror', R: -200, t: 100, id: 'm' },
+      { ...DEF, name: 'Image', id: 'im' },
+    ];
+    const D = [
+      { name: 'o then e', rows: rows(X, E([0, 1, 0])) },
+      { name: 'e then o', rows: rows(E([1, 0, 0]), X) },
+    ];
+    const { text, warnings } = O.zemaxConfigs(D, { lambda: lam, glasses });
+    assert.deepEqual(warnings, []);
+    // (coordinate breaks may come between them: only the order of the crystal's surfaces matters)
+    const types = text.match(/TYPE BIRE\w+/g);
+    assert.deepEqual(types, ['TYPE BIRE__IN', 'TYPE BIRE_OUT', 'TYPE BIRE__IN', 'TYPE BIRE_OUT']);
+    const back = O.fromZemax(text, { plane: '3d', glasses });
+    D.forEach((d, ci) => sameRays(d.rows, importedRows(back, ci), 1e-9, d.name));
+  });
+
   test('without the catalogue, this tool’s own crystal by its name (OpticStudio’s BIREFRINGENT)', () => {
     const im = O.fromZemax(wollaston.replace(/XTAL/g, 'MGF2'), { plane: '3d' });
     const { text, warnings } = O.zemaxConfigs(designsOf({ rows: [], configs: im.configs }), { lambda: 0.5875618 });

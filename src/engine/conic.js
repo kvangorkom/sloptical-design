@@ -381,6 +381,19 @@
     for (const [p, a] of T) A[p] = a;
     return A;
   }
+  /** Whether row r's toroid (row.Rx) shapes it: not when Rx sweeps its y–z curve into itself (Rx = R, k 0 and no terms:
+   *  the sphere the popover's Toroid starts from, or a flat). Rx 0 with a curve is a cylinder: it does. */
+  const toroidal = r =>
+    typeof r?.Rx === 'number' && !(r.Rx === (r.R || 0) && (!r.k || !r.R) && !asphA(r.asph));
+  /** Whether row r is its conic alone: no asphere term, freeform term or toroid that shapes it. What clearing them leaves
+   *  (an asph or ff without terms, a freeform's frame, an Rx sweeping the curve into itself, their Vary marks) doesn't
+   *  count; with `tidy` it is dropped, so the row is the one it would be had it never had them. */
+  function bare(r, tidy) {
+    const is = !asphA(r.asph) && !hasFF(r) && !toroidal(r);
+    if (is && tidy)
+      for (const k of ['asph', 'asphVary', 'ff', 'ffVary', 'Rx', 'RxVary', 'RVary']) delete r[k];
+    return is;
+  }
   /** And back to a row's: { p: a } of A's nonzero terms, each times g; undefined when none. */
   const asphRow = (A, g = 1) => {
     const T = (A ?? []).flatMap((a, p) => (a && p ? [[p, g * a]] : []));
@@ -626,6 +639,8 @@
     ffOrder,
     zernOf,
     hasFF,
+    toroidal,
+    bare,
     roots,
     atAngle,
     angleAt,

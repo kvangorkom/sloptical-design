@@ -1874,11 +1874,60 @@ describe('conics used at and past 90° (normal ⊥ the parent axis)', () => {
     assert.ok(O.offAxisAs(rows, 1, 'height'));
     assert.equal(rows[1].oa, undefined);
     near(Math.hypot(...O.build(rows)[0].V.map((v, i) => v - before.V[i])), 0, 1e-9);
-    const far = ellipseAt(0.7, false, 'angle').rows;
-    assert.ok(Math.abs(far[1].d) > 90);
-    assert.equal(O.offAxisAs(far, 1, 'height'), false);
-    assert.equal(far[1].oa, 'angle');
     assert.equal(O.offAxisAs([{}, mirror({ R: 0 })], 1, 'angle'), false);
+  });
+
+  test('past the equator, a height from the far vertex: the same surface, every ray where it was (3D, a pivot, a grating too)', () => {
+    // rays across the pupil, traced to the plane after the mirror
+    const ends = rows => {
+      const S = O.build(rows);
+      return [
+        [0, 0],
+        [1.5, 0],
+        [0, -1.5],
+        [-1, 1],
+      ].flatMap(([x, y]) => O.trace(S, x, y, 0).at(-1).p);
+    };
+    const same = (a, b, msg) => near(Math.max(...a.map((v, i) => Math.abs(v - b[i]))), 0, 1e-8, msg);
+    for (const [phi, back] of [
+      [0.7, false],
+      [0.4, true],
+      [1.2, false],
+    ]) {
+      const { rows } = ellipseAt(phi, back, 'angle');
+      // (a plane after it)
+      rows.push({ ...rows[1], type: 'refract', R: 0, k: 0, d: 0, tilt: 0, oa: undefined, t: 0 });
+      rows[1].t = 50;
+      assert.ok(Math.abs(rows[1].d) > 90);
+      const cases = [
+        {},
+        { tiltY: 7, clock: 20 },
+        { pivot: { at: 'coc', ref: rows[1].tilt - 3 } },
+        { lines: 50, groove: 30, apAt: [0.2, 0.5] },
+      ];
+      for (const x of cases) {
+        const R = structuredClone(rows);
+        Object.assign(R[1], x);
+        const was = ends(R);
+        const S0 = O.build(R)[0];
+        assert.ok(O.offAxisAs(R, 1, 'height'), JSON.stringify(x));
+        assert.equal(R[1].oa, undefined);
+        const S1 = O.build(R)[0];
+        same(ends(R), was, `φ ${phi}${back ? ' back' : ''} ${JSON.stringify(x)}`);
+        near(Math.hypot(...O.add(S1.ez, S0.ez)), 0, 1e-9, 'the axis turned round');
+        near(S1.c, S0.c, 1e-15, 'the same R');
+        if (!x.tiltY) assert.ok(!R[1].tiltY && !R[1].clock, 'planar stays planar');
+        // and back by angle: the near half now, so the same surface again
+        assert.ok(O.offAxisAs(R, 1, 'angle'));
+        assert.ok(Math.abs(R[1].d) < 90);
+        same(ends(R), was, 'by angle again');
+      }
+    }
+    // on the equator neither vertex gives a height
+    const eq = ellipseAt(0.9, false, 'angle').rows;
+    eq[1].d = 90;
+    assert.equal(O.offAxisAs(eq, 1, 'height'), false);
+    assert.equal(eq[1].oa, 'angle');
   });
 
   test('focus locks solve straight through the equator: F1 on the source and F2 on the focal plane, varying R, k, the angle and tilt, as the focal plane moves out', () => {

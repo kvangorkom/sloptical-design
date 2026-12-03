@@ -316,6 +316,11 @@
       const j = b.rows.findIndex(r => r.id === id);
       return j > 0 ? b.S[j - 1] : null;
     };
+    // a grating's grooves in the room (order · lines along the world direction across them; null: no grating). An import
+    // gives each configuration's row its own frame, so the same grooves may be its clock in one and its groove in another
+    const grooves = s => (s.gk ? Optics.toW(s, s.ge).map(v => v * s.gk) : null);
+    const sameGrooves = (a, b) =>
+      !a === !b && (!a || Math.hypot(...a.map((v, k) => v - b[k])) <= 1e-9 * (1 + Math.hypot(...b)));
     const keep = clone({ rows: C.rows, list: C.list });
     const follow = [];
     for (let pass = 0; pass < 8; pass++) {
@@ -332,6 +337,8 @@
           const s = at(was[ci], id);
           const sp = at(was[p], id);
           if (!s || !sp || !samePlace(s, poseTo(sys, p, ci, Optics.poseOf(sp)))) return;
+          const g = grooves(sp);
+          if (!sameGrooves(grooves(s), g && poseTo(sys, p, ci, { V: [0, 0, 0], F: [g] }).F[0])) return;
           const theirs = poolPath(sys, p).map(r => r.id);
           const before = theirs[theirs.indexOf(id) - 1];
           const adopt = (rid, k) => {
@@ -342,6 +349,7 @@
             } else put((c.set ??= {}), rid, k, v, true);
           };
           for (const k of POSE) adopt(id, k);
+          if (row.lines) adopt(id, 'groove'); // (the placing configuration's frame: its grooves are turned in it)
           if (before === path[j - 1]) adopt(before, 't');
         });
       });
@@ -351,7 +359,8 @@
         const now = built(ci);
         for (const r of was[ci].rows.slice(1)) {
           const s = at(now, r.id);
-          if (!s || !samePlace(s, Optics.poseOf(at(was[ci], r.id)))) off.add(r.id);
+          const w = at(was[ci], r.id);
+          if (!s || !samePlace(s, Optics.poseOf(w)) || !sameGrooves(grooves(s), grooves(w))) off.add(r.id);
         }
       });
       if (!off.size) {
@@ -602,19 +611,28 @@
     const mode = r.oa === 'angle' ? 'angle' : 'height';
     const conv = (q, d) => {
       const x = { ...clone(q), d };
-      return Optics.offAxisAs([x], 0, mode) ? x.d : NaN;
+      return Optics.offAxisAs([x], 0, mode) ? x : null;
     };
     for (const ci of configsOf(sys, r.id)) {
       const q = before[ci].find(x => x.id === r.id);
       if (ci === C.active || !q) continue;
       const c = C.list[ci];
-      const v = conv(q, q.d);
-      if (!isFinite(v)) {
+      const x = conv(q, q.d);
+      if (!x) {
         put((c.set ??= {}), r.id, 'oa', q.oa, true); // (kept as it was: the mode varies by configuration)
         continue;
       }
+      const v = x.d;
+      // past the equator, described from the far vertex: its frame turned round too (each from its own pose, wherever that
+      // is held; what the active one wrote to the pool may already be it)
+      for (const k of ['tilt', 'tiltY', 'clock', 'pivot', 'groove', 'apAt']) {
+        if (same(x[k], q[k])) continue;
+        if (c.solved?.[r.id] && k in c.solved[r.id]) put(c.solved, r.id, k, clone(x[k]));
+        else setIn(sys, ci, r.id, k, clone(x[k]));
+      }
       if (c.solved?.[r.id] && 'd' in c.solved[r.id]) {
-        const w = conv(q, c.solved[r.id].d); // (hidden by its own value, if it has one: converted all the same)
+        // (hidden by its own value, if it has one: converted all the same)
+        const w = conv(q, c.solved[r.id].d)?.d;
         put(c.solved, r.id, 'd', isFinite(w) ? w : undefined);
       }
       if (c.set?.[r.id] && 'd' in c.set[r.id]) put(c.set, r.id, 'd', v);

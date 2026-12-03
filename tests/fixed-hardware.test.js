@@ -369,6 +369,39 @@ describe('fixed hardware on import (fixAsBuilt)', () => {
     );
   });
 
+  test('a grating met out of its plane keeps its grooves: the file’s turn of them is the placing configuration’s', () => {
+    // a Wollaston-like interface: the first configuration's light goes straight on, the second's leaves out of the
+    // plane of the fold and the grating, so its own frame there is clocked and its import turns the grooves to match
+    const sys = {
+      fields: [0],
+      rows: [
+        { R: 0, t: 20, ap: 5, lam: 0.5 },
+        { ...DEF, name: 'In', n: 1.5, t: 5 },
+        { ...DEF, name: 'Interface', n: 1.5, tiltY: 30, t: 5 },
+        { ...DEF, name: 'Out', t: 100 },
+        mirror({ name: 'Fold', tilt: 5, t: 100 }),
+        mirror({ name: 'Grating', lines: 600, tilt: 15, t: 120 }),
+        { ...DEF, name: 'Detector' },
+      ],
+    };
+    O.addConfig(sys);
+    O.setVariesByConfig(sys, sys.rows[2].id, 'n', true);
+    sys.rows[2].n = 1.6;
+    O.writeBack(sys);
+    O.setFixed(sys, true);
+    const { text } = O.zemaxConfigs(O.exportDesigns(sys, sys.rows), { lambda: 0.5 });
+    const im = O.fromZemax(text, { plane: '3d' });
+    assert.equal(im.configs.fixed, true);
+    for (const ci of [0, 1]) {
+      const A = O.build(O.configRows(sys, ci));
+      const B = O.build(O.configRows({ configs: im.configs }, ci));
+      for (const [x, y] of [[0, 0], [3, 0], [0, -4], [-2, 2]]) {
+        const [p, q] = [A, B].map(S => O.trace(S, x, y, 0).at(-1).p);
+        assert.ok(Math.hypot(...p.map((v, k) => v - q[k])) < 1e-9, `configuration ${ci + 1}, pupil ${x}, ${y}`);
+      }
+    }
+  });
+
   test('nothing placed: it stays off and the design as it was', () => {
     const sys = design();
     O.setFollow(sys, id(sys, 'Prism out'), true);

@@ -251,17 +251,35 @@ describe('configurations', () => {
       O.configValues(two, id, 'd').map(v => +v.toFixed(9)),
       [60, 60],
     );
-    // one that can't take the mode keeps its own: the 2nd's mirror past its ellipsoid's equator has no height
+    // the 2nd's mirror past its ellipsoid's equator: a height from its far vertex (its tilt turned round, its own), the
+    // light where it was in both (the vertex and axis are the far vertex's now: the axis ray's path is compared)
+    const path = (sys, ci) => O.build(O.configRows(sys, ci)).flatMap(s => [...s.P, ...s.uOut]);
     const eq = design();
     Object.assign(eq.rows[1], { R: -400, k: -0.5, oa: 'angle', d: 30 });
     O.addConfig(eq);
     O.setIn(eq, 1, eq.rows[1].id, 'd', 100);
     O.setActive(eq, 0);
-    const b3 = [0, 1].map(ci => geo(eq, ci));
+    const b3 = [0, 1].map(ci => path(eq, ci));
+    const tilts = O.configValues(eq, eq.rows[1].id, 'tilt');
     O.offAxisAs(eq.rows, 1, 'height');
     O.writeBack(eq);
-    assert.deepEqual(O.configValues(eq, eq.rows[1].id, 'oa'), [undefined, 'angle']);
-    for (const ci of [0, 1]) still(geo(eq, ci), b3[ci], `past 90°: configuration ${ci + 1} stays put`);
+    assert.deepEqual(O.configValues(eq, eq.rows[1].id, 'oa'), [undefined, undefined]);
+    for (const ci of [0, 1])
+      still(path(eq, ci), b3[ci], `past 90°: configuration ${ci + 1}'s light stays put`);
+    const t2 = O.configValues(eq, eq.rows[1].id, 'tilt');
+    assert.equal(t2[0], tilts[0], 'the 1st, short of 90°, keeps its tilt');
+    assert.equal(Math.abs(t2[1] - tilts[1]), 180, 'the 2nd’s turned round');
+    // and one that can't take the mode keeps its own: on the equator
+    const on = design();
+    Object.assign(on.rows[1], { R: -400, k: -0.5, oa: 'angle', d: 30 });
+    O.addConfig(on);
+    O.setIn(on, 1, on.rows[1].id, 'd', 90);
+    O.setActive(on, 0);
+    const b4 = [0, 1].map(ci => path(on, ci));
+    O.offAxisAs(on.rows, 1, 'height');
+    O.writeBack(on);
+    assert.deepEqual(O.configValues(on, on.rows[1].id, 'oa'), [undefined, 'angle']);
+    for (const ci of [0, 1]) still(path(on, ci), b4[ci], `on the equator: configuration ${ci + 1} stays put`);
   });
 
   test('a surface with asphere terms or a toroid’s Rx keeps its off-axis as a height (by angle, both would be ignored)', () => {

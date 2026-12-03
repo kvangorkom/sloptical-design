@@ -325,6 +325,25 @@
         ];
         N.type = 'BIRE_OUT';
       });
+    // a crystal straight into another (a Wollaston's two prisms): OpticStudio needs each BIRE__IN closed by a BIRE_OUT, so
+    // the first is closed on a surface of its own where the second begins (its pose: the break to it is nothing)
+    for (const P of paths)
+      for (let i = P.length - 1; i > 0; i--) {
+        const [A, B] = [P[i - 1], P[i]];
+        if (A.type !== 'BIRE__IN' || B.type !== 'BIRE__IN') continue;
+        const name = B.lines.find(l => l.startsWith('COMM '))?.slice(5) ?? B.key;
+        P.splice(i, 0, {
+          key: `${B.key}~out`,
+          V: B.V,
+          X: B.X,
+          Y: B.Y,
+          Z: B.Z,
+          type: 'BIRE_OUT',
+          lines: [`COMM ${name}_(out_of_the_crystal_before)`, 'CURV 0', 'CONI 0', catLine(X.get(A.key).k, G)],
+          m: A.m,
+          mirror: false,
+        });
+      }
     for (const [k, nm] of iso)
       if (!X.has(k))
         warnings.push(`${nm}: a crystal no catalogue names; written as isotropic glass of its nₑ (no birefringence)`);

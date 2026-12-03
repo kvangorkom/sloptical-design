@@ -3,23 +3,8 @@
 (function engineEdit(Optics) {
   if (typeof module !== 'object') (Optics.SOURCES ??= []).push(String(engineEdit)); // (extensions' worker rebuilds the engine from these)
   ('use strict');
-  const {
-    add,
-    dot,
-    euler,
-    rot,
-    turn,
-    unit,
-    angleAt,
-    atAngle,
-    sag,
-    asphA,
-    build,
-    lstsq,
-    unvary,
-    fromRide,
-    toRide,
-  } = Optics;
+  const { add, dot, euler, rot, turn, unit, angleAt, atAngle, sag, build, lstsq, unvary, fromRide, toRide } =
+    Optics;
   /** Row ri's riding image pin (an image that moves with the mirror), or null. */
   const ridePin = (rows, ri) => [rows[ri]?.lock?.f1, rows[ri]?.lock?.f2].find(t => t?.ride) ?? null;
   /** After an edit that moved surface s by `move` (a function of world points), carry its riding image along: it goes
@@ -202,28 +187,56 @@
   }
 
   /** Give row ri's off-axis position as a height ('height', mm: the default) or as the parent's normal angle there ('angle',
-   *  deg; see atAngle), keeping the geometry. Past an ellipsoid's equator (|angle| ≥ 90°) there is no height for it, and a flat
-   *  has no angle: then nothing changes and it returns false. Nor does a surface with asphere terms or a toroid's Rx take an
+   *  deg; see atAngle), keeping the geometry. Past an ellipsoid's equator (|angle| > 90°) no height from its vertex reaches:
+   *  it is described from the far vertex instead (tilt, tiltY and clock change; see below). On the equator itself, and on a
+   *  flat for an angle, nothing changes and it returns false. Nor does a surface with asphere terms or a toroid's Rx take an
    *  angle: a segment placed by angle is a pure conic (build ignores both), so they would vanish, and come back with a height.
    *  A row given by angle that has them anyway (made so before that was refused) drops them as it takes a height: they never
-   *  shaped it, and kept they would reshape it now. With configurations, writeBack converts the others' (configs.js
-   *  offAxisOthers). */
+   *  shaped it, and kept they would reshape it now. What clearing them left (Optics.bare) doesn't refuse an angle: it is
+   *  dropped. With configurations, writeBack converts the others' (configs.js offAxisOthers). */
   function offAxisAs(rows, ri, mode) {
     const r = rows[ri];
     const c = r.R ? 1 / r.R : 0;
     const now = r.oa === 'angle' ? 'angle' : 'height';
     if (now === mode) return true;
     if (mode === 'angle') {
-      if (asphA(r.asph) || typeof r.Rx === 'number' || Optics.hasFF(r)) return false;
+      if (!Optics.bare(r)) return false;
       const th = angleAt(c, r.k, r.d, sag(c, r.k, r.d * r.d));
       if (!c || !isFinite(th)) return false;
+      Optics.bare(r, true);
       r.d = th;
       r.oa = 'angle';
       return true;
     }
+    const wrap = a => ((((a + 180) % 360) + 360) % 360) - 180;
+    if (Math.abs(wrap(r.d)) > 90 && r.pivot?.at === 'coc' && (r.pivot.ref ?? r.tilt) !== r.tilt) {
+      // swung about its centre of curvature, which the far vertex's isn't: the swing goes into its pose first (placeRow:
+      // posed where it is, the off-axis where the axis ray now lands), so there is none to keep. Not alone, nor with its
+      // distance in owned elsewhere
+      const placed = ri > 0 && Optics.placeRow(rows, ri, Optics.poseOf(build(rows)[ri - 1]));
+      if (!placed || r.pivot.ref !== r.tilt) return false;
+    }
     const [y] = c ? atAngle(c, r.k, r.d) : [0];
-    if (Math.abs(r.d) >= 90 || !isFinite(y)) return false;
-    r.d = y;
+    const th = wrap(r.d);
+    // (on the equator: a height can't hold it)
+    if (Math.abs(Math.abs(th) - 90) < 1e-9 || !isFinite(y)) return false;
+    if (Math.abs(th) < 90) r.d = y;
+    else {
+      // past the equator (an ellipsoid's far half) no height from its vertex reaches: the same surface is described from
+      // the far vertex, its reflection through the centre (z ↦ 2/cK − z: the same R and k about an axis turned round). The
+      // frame turns 180° about its own x (y and z reversed), so the segment is at height −y there; a pivot keeps its swing
+      // (one about its centre of curvature was put into its pose above), grooves and an aperture's centre their places
+      const t0 = r.tilt ?? 0;
+      if (r.tiltY || r.clock) {
+        const M = Optics.frameRot(t0, r.tiltY || 0, r.clock || 0).map(([a, b, d]) => [a, -b, -d]);
+        const [tl, ty, cl] = euler(M, [t0, r.tiltY || 0, r.clock || 0]);
+        Object.assign(r, { tilt: tl, tiltY: ty, clock: cl });
+      } else r.tilt = t0 + (t0 > 0 ? -180 : 180);
+      if (r.pivot) r.pivot = { ...r.pivot, ref: r.tilt + ((r.pivot.ref ?? t0) - t0) };
+      if (r.lines) r.groove = ((((180 - (r.groove || 0) + 180) % 360) + 360) % 360) - 180;
+      if (r.apAt) r.apAt = [r.apAt[0], -r.apAt[1]];
+      r.d = -y;
+    }
     delete r.oa;
     for (const k of ['asph', 'asphVary', 'Rx', 'RxVary', 'ff', 'ffVary']) delete r[k];
     return true;

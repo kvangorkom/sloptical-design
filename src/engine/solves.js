@@ -267,7 +267,8 @@
 
   // Focus locks: row.lock = { f1, f2, vary }. f1/f2 pin that focus of the row's parent conic (see foci) to a target point:
   // {at: 'src'} the beam's source focus, {at: 0} the pupil centre, {at: ri} row ri's axis hit point, {at: ri, f: 1|2} a focus
-  // of row ri, {at: 'in'} the focus of the beam arriving at this surface (wherever upstream puts it: the stigmatic conjugate),
+  // of row ri, {at: 'in'} the focus of the beam arriving at this surface (wherever upstream puts it: the stigmatic conjugate;
+  // paraxial, in its own fold plane: see inFocus),
   // {at: 'pt', p: [y, z]} a free point in the layout (in this surface's own space: dragged in the view), or {at: 'inf'}
   // infinity (F2 only: a paraboloid, k = −1, one equation). vary lists the row's values that may change to hold them: R (solved as curvature), k, d, tilt, t (the
   // distance out) and tin (the distance in, i.e. the previous row's t). Each pinned focus is two equations (y and z).
@@ -296,9 +297,9 @@
     const len = v => Math.hypot(...v);
     const P = s.P;
     const u = s.uIn;
-    const Fin = inFocus(S, i);
+    const Fin = inFocus(S, i, i);
     // a paraboloid by its beams (collimated in or out), not by k: a lock leaves k a hair off −1, F2 then 10¹³ mm away
-    const para = !Fin || !inFocus(S, i + 1);
+    const para = !Fin || !inFocus(S, i + 1, i);
     const [G1, G2x] = foci(s);
     const G2 = para ? null : G2x;
     const tol = 1e-12 * (1 + len(P));
@@ -539,7 +540,7 @@
     } // a point held where the light really converges: after the flats between, so it's seen through them
     if (tg.at === 'in') {
       if (i === undefined) return null;
-      return inFocus(S, i);
+      return inFocus(S, i, i); // (in its own fold plane: see inFocus)
     }
     if (tg.at === 'src') {
       if (!S.beam) return null;
@@ -702,9 +703,7 @@
     if (
       r.type !== 'mirror' ||
       r.pivot ||
-      asphA(r.asph) ||
-      typeof r.Rx === 'number' ||
-      Optics.hasFF(r) ||
+      !Optics.bare(r) ||
       !L.f1 ||
       !L.f2 ||
       !['R', 'k', 'd', 'tilt', ...(three ? ['tiltY', 'clock'] : [])].every(k => vary.includes(k))
@@ -836,12 +835,15 @@
    *  is at the start; an error where it hardly walks). RMS along a direction: of the rays' spread along it; FWHM (along x, y
    *  or e only): each bundle's line spread function's, as the Spot tab measures it (spotsVsLam's fw, without diffraction)
    *  but smooth (fwhmKDE), the merit Σ FWHM², its bandwidth held through each step's derivatives.
-   *  vary: [{ ri, p, ff, rx, ry, d, lim }]: row ri's terms of powers p (e.g. [3, 4, 5]; a toroid's are its y–z curve's), or
+   *  vary: [{ ri, p, ff, rx, ry, k, d, lim }]: row ri's terms of powers p (e.g. [3, 4, 5]; a toroid's are its y–z curve's), or
    *  { ri, n } its first n even ones (A4, A6, …); ff: its freeform's terms (keys of row.ff.c: 'i,j' or Noll j; see ffKeys),
    *  each scaled as the sag it adds at the beam's edge about the freeform's centre; rx: its radius of rotation too (a
    *  toroid's: varied as the curvature 1/Rx, which passes through 0, flat across); ry: its radius R too (a toroid's y–z
-   *  curve's, the curvature in y; as 1/R, likewise), not one a solve or a lock owns; d: its off-axis distance (a height; not
-   *  with hold); lim { R, Rx, d: [lo, hi] }: bounds on those (a step past one is refused).
+   *  curve's, the curvature in y; as 1/R, likewise), not one a solve or a lock owns; k: its conic constant too (a curved
+   *  surface's, not owned either; scaled as the sag it adds at the beam's edge, c³h⁴/8 a unit; with hold, off its axis, only
+   *  with R, solved from it so the slope where the axis ray lands is kept), which a plain conic can use to make up for
+   *  what the optics before it add (a plate in a beam that isn’t collimated); d: its off-axis distance (a height; not with hold);
+   *  lim { R, Rx, k, d: [lo, hi] }: bounds on those (a step past one is refused).
    *  hold: the axis ray's path is kept (each varied surface's slope where it lands; see below), so the surfaces after, and
    *  the focal plane, don't move (with refocus, but along the beam).
    *  configs: [{ rows, fields, lambdas }] other configurations measured with this one (fields and wavelengths default to
@@ -858,11 +860,17 @@
    *  FWHM counts as 1/R, its resolution elements, and every wavelength alike however far apart the spectrum spreads it;
    *  weights: each wavelength's weight (an array by lambdas, or { λ: w }); retilt: the last surface's tilt and tiltY (deg)
    *  vary too, a detector following a tilted focal surface (with fixedHardware, the others' follow it).
-   *  Terms that duplicate others varied on the same surface aren't varied: with its freeform, its asphere terms; with a
-   *  toroid's R or Rx, one of the freeform's second-order terms each (listed in `fixed`: [{ ri, asph, ff }]).
-   *  Leaves rows as they are; returns { rows, configs (theirs, as measured), before, after, along, by, lost, fixed } (the RMS
-   *  radius or spread, or the FWHMs' RMS over the bundles, of the rays that arrive, in mm, or with units 'R' in 1/R;
-   *  weighted; across and lost penalties left out; lost: how many don't). */
+   *  by 'wfe': the RMS wavefront error (waves) of the beam arriving at row wfeAt (default: the last) instead, as the WFE tab
+   *  measures it (wavefront: each ray's OPD from the best-fit sphere, piston and tilt, fitted at whichever end of the
+   *  stretch the beam was wider at the start); over each bundle's Gaussian quadrature, about its weighted mean. Round only
+   *  (no along, across or units 'R'); rays need only get to that surface. hold, lim, weights, configs and lost alike.
+   *  Terms that duplicate others varied on the same surface aren't varied: with its freeform, its asphere terms; with its
+   *  R (a toroid's, or a round surface's) or a toroid's Rx, one of the freeform's second-order terms each; with its terms
+   *  or freeform, its k (listed in `fixed`: [{ ri, asph, ff, k }]).
+   *  Leaves rows as they are; returns { rows, configs (theirs, as measured), before, after, along, by, units, lost, fixed }
+   *  (the RMS radius or spread, or the FWHMs' RMS over the bundles, of the rays that arrive, in mm, or with units 'R' in
+   *  1/R, or by 'wfe' the RMS WFE in waves (units 'waves'); weighted; across and lost penalties left out; lost: how many
+   *  don't). */
   function optimizeAsph(
     rows,
     {
@@ -883,10 +891,14 @@
       units = 'mm',
       weights,
       retilt = false,
+      wfeAt,
     },
   ) {
     if (!['r', 'x', 'y', 'e'].includes(along)) throw new Error(`no direction '${along}'`);
-    if (by !== 'rms' && by !== 'fwhm') throw new Error(`no measure '${by}'`);
+    if (!['rms', 'fwhm', 'wfe'].includes(by)) throw new Error(`no measure '${by}'`);
+    const wfe = by === 'wfe';
+    if (wfe && (along !== 'r' || units !== 'mm' || across))
+      throw new Error('the wavefront error is round: no direction, units or across');
     if (by === 'fwhm' && along === 'r') throw new Error('FWHM is along x, y or the dispersion');
     if (lost !== 'refuse' && lost !== 'penalty') throw new Error(`no way '${lost}' with lost rays`);
     if (units !== 'mm' && units !== 'R') throw new Error(`no units '${units}'`);
@@ -920,10 +932,19 @@
       })),
     ];
     const pen = lost === 'penalty';
+    // by 'wfe': the row whose arriving beam is measured; each configuration's rays need only get through it (n surfaces)
+    const wri = wfeAt ?? R.length - 1;
+    if (wfe) {
+      if (!(Number.isInteger(wri) && wri >= 1 && wri < R.length)) throw new Error(`no surface ${wri}`);
+      if (!vary.some(v => v.ri < wri)) throw new Error(`nothing varied comes before surface ${wri}`);
+      if (C.some(c => !(c.at[wri] > 1))) throw new Error(`a configuration doesn’t have surface ${wri}`);
+    }
+    const upto = k => (wfe ? C[k].at[wri] : C[k].rows.length - 1);
     // what varies here, shared with the others; with fixedHardware, each other's shared rows then put where this one's are
-    const shared = vary.flatMap(({ ri, d }) => [
+    const shared = vary.flatMap(({ ri, d, k }) => [
       ...['asph', 'ff', 'R', 'Rx'].map(k => [ri, k]),
       ...(d ? [[ri, 'd']] : []),
+      ...(k ? [[ri, 'k']] : []),
     ]);
     const place = () => {
       const S = build(R);
@@ -949,15 +970,38 @@
     if (sys0.some(q => !q)) throw new Error('a configuration can’t be put where this one’s optics are');
     // each bundle's pupil points that get there at the start: keep, the hexapolar pattern (profiles for FWHM and the RMS
     // stage that starts it, beam radii, a lost chief ray's stand-in); keepQ, Gaussian quadrature ([x, y, w]) for an RMS
-    // merit, exact where the hexapolar pattern's rim ring weighs the edge ~15% too much
+    // merit, exact where the hexapolar pattern's rim ring weighs the edge ~15% too much (6 rings for the WFE: with piston
+    // and focus taken out, 4 radii are zeroed by A4–A10 in many ways, none the true optimum)
     const arrive = Ps =>
       bundles.map(({ c, f, l }) => {
         const { rows: rs, S } = sys0[c];
         const Sl = atWavelength(S, rs, l, lambda);
-        return Ps.filter(([x, y]) => trace(Sl, x, y, f).length === S.length);
+        return Ps.filter(([x, y]) => trace(Sl, x, y, f, upto(c)).length === upto(c));
       });
     const keep = arrive(P);
-    const keepQ = arrive(Optics.gaussPupil(a, 4));
+    const keepQ = arrive(Optics.gaussPupil(a, wfe ? 6 : 4));
+    // by 'wfe': each bundle's arriving states (null: lost) and where its wavefront is fitted: at the start of the stretch
+    // into the surface or its end, whichever the beam was wider at to begin with (wavefrontAt's choice, then held, so a
+    // step can't flip it)
+    const waveIn = (S, Sl, n, K, f) => {
+      const j = n - 1;
+      const A = S[j - 1].P;
+      const u = S[j - 1].uOut;
+      const rs = K.map(([x, y]) => {
+        const r = trace(Sl, x, y, f, n);
+        return r.length === n ? r[j - 1] : null;
+      });
+      return { rs, A, u, l: dot(add(S[j].P, A, -1), u) };
+    };
+    const wEnd = !wfe
+      ? []
+      : bundles.map(({ c, f, l }, b) => {
+          const { rows: rs, S } = sys0[c];
+          const w = waveIn(S, atWavelength(S, rs, l, lambda), upto(c), keepQ[b], f);
+          const q = Optics.wavefrontAt(w.rs, w.A, w.u, w.l);
+          if (!q) throw new Error('rays lost');
+          return q.s0 > 0;
+        });
     // the direction each bundle is measured along (none: round)
     const dmag = [];
     const dir = bundles.map(({ c: ci, f, l }, b) => {
@@ -996,8 +1040,10 @@
       return Math.max(...rs.map(r => cen(r.loc[0], r.loc[1] + (s.seg ? 0 : s.d))), 1e-3);
     };
     const h = vary.map(({ ri }) => beamOn(ri, Math.hypot));
-    for (const { ri, rx, ry, ff, d } of vary) {
+    for (const { ri, rx, ry, ff, d, k } of vary) {
       if (rx && typeof R[ri].Rx !== 'number') throw new Error(`surface ${ri} is not a toroid`);
+      if (k && (!R[ri].R || R[ri].type === 'paraxial' || R[ri].solve?.k || R[ri].lock?.vary?.includes('k')))
+        throw new Error(`the conic constant of surface ${ri} can’t vary (flat, solved or locked)`);
       if (ry && (R[ri].solve?.R || R[ri].lock?.vary?.includes('R')))
         throw new Error(`the radius of surface ${ri} is solved or locked`);
       if (ff?.length && !R[ri].ff) throw new Error(`surface ${ri} has no freeform`);
@@ -1019,18 +1065,25 @@
     // two names (a step along one and back along the other costs nothing, and they wander off in opposite directions):
     // with its freeform varied, a surface's asphere terms (the polynomial spans an even one exactly, about any centre, and
     // an odd one nearly, off its axis); with a toroid's R or Rx varied too, for each, the freeform's second-order term
-    // that curvature moves most (fitted over the freeform's disc: what remains spans the same quadratics with it)
+    // that curvature moves most (fitted over the freeform's disc: what remains spans the same quadratics with it); with
+    // its terms or freeform varied, its k (what it adds over the beam, c³r⁴/8 at first, is theirs too: A4's, about the axis)
     const fixed = [];
     vary = vary.map(v => {
       const { ri, ff } = v;
-      if (!ff?.length) return v;
       const out = { ...v };
       const f = { ri };
       const ps = v.p ?? Array.from({ length: v.n ?? 0 }, (_, i) => 2 * i + 4);
+      if (v.k && (ff?.length || ps.length)) [f.k, out.k] = [true, false];
+      if (!ff?.length) {
+        if (f.k) fixed.push(f);
+        return out;
+      }
       if (ps.length) [f.asph, out.p, out.n] = [ps, [], 0];
       const type = R[ri].ff.type;
+      const isTor = typeof R[ri].Rx === 'number';
       let quad = ff.filter(k => ffOrder(type, k) === 2);
-      const curv = [...(v.ry ? [[0, 1]] : []), ...(v.rx ? [[1, 0]] : [])]; // (y², x² in the parent's frame)
+      // (R: y², a round surface's x² + y²; Rx: x²; in the parent's frame)
+      const curv = [...(v.ry ? [[isTor ? 0 : 1, 1]] : []), ...(v.rx ? [[1, 0]] : [])];
       if (curv.length && quad.length) {
         const Fk = k => ffBuild({ ...R[ri].ff, c: { [k]: 1 } }, R[ri].d);
         const { x0, y0, Rn } = Fk(ff[0]);
@@ -1056,12 +1109,12 @@
         }
         if (drop.length) [f.ff, out.ff] = [drop, ff.filter(k => !drop.includes(k))];
       }
-      if (f.asph || f.ff) fixed.push(f);
+      if (f.asph || f.ff || f.k) fixed.push(f);
       return out;
     });
     // each scaled as the sag it adds at the beam's edge there: aₚ hᵖ, a freeform term's (h′/Rn)ⁿ (h′ about its centre; n its
-    // order), and (1/Rx) h², (1/R) h²; d by itself
-    const keys = vary.flatMap(({ ri, p, n, ff, rx, ry, d }, v) => {
+    // order), and (1/Rx) h², (1/R) h², k |c|³h⁴/8; d by itself
+    const keys = vary.flatMap(({ ri, p, n, ff, rx, ry, k, d }, v) => {
       const F = S0[ri - 1].F ?? ffBuild({ ...R[ri].ff, type: 'xy', c: { '0,0': 1 } }, R[ri].d); // (its centre and radius)
       const hf = ff?.length ? beamOn(ri, (x, y) => Math.hypot(x - F.x0, y - F.y0)) / F.Rn : 1;
       return [
@@ -1071,6 +1124,7 @@
           .map(k => ({ ri, ff: String(k), sc: hf ** Math.max(1, ffOrder(R[ri].ff.type, k)) })),
         ...(rx ? [{ ri, rx, sc: h[v] ** 2 }] : []),
         ...(ry ? [{ ri, ry, sc: h[v] ** 2 }] : []),
+        ...(k ? [{ ri, k, sc: (Math.abs(1 / R[ri].R) ** 3 * h[v] ** 4) / 8 }] : []),
         ...(d ? [{ ri, d, sc: 1 }] : []),
       ];
     });
@@ -1079,18 +1133,21 @@
     // off-axis segment tilt it there and re-aim everything after. Its lowest varied power q is solved from the others:
     // the conic's slope (its R varied: c|d|/√(1 − (1+k)c²d²)) + Σ p aₚ |d|ᵖ⁻¹ kept as it was. (Its sag there, and a
     // toroid's Rx, don't move the ray: the segment's centre is put on it, and across, in x, it has no slope.) With R varied
-    // but no terms, nothing can keep that slope: R is held too. A freeform keeps its own sag and slopes there (its piston
+    // but no terms, nothing can keep that slope: R is held too; with R and k varied, R is solved from k to keep it (with no
+    // terms or freeform, the conic's alone: c d/√(1 − (1+k)c²d²) = s, so c = s/(d √(1 + s²(1+k)))). A freeform keeps its own sag and slopes there (its piston
     // and tilt terms solved: see ffHold); about its own centre, the default, its terms from order 2 have none there anyway.
     const dep = new Map(); // the solved key → { ks: the others, w: p → the slope per unit term, cs: the conic's, g: Σ to keep }
     const ffHeld = new Map(); // ri → the freeform's [sag, ∂x, ∂y] where the axis ray lands, to keep
     const ffConic = new Map(); // ri → its conic's change of slope there (R varied, no terms: the freeform makes up for it)
+    const rOfK = new Map(); // R's key → { ri, d, s: the conic's slope to keep } (R and k varied, no terms)
     if (hold)
       for (const { ri, ff } of vary) {
         if (ff?.length) ffHeld.set(ri, S0[ri - 1].F ? ffHere(S0[ri - 1].F, S0[ri - 1].d) : [0, 0, 0]);
         const d = Math.abs(S0[ri - 1].d);
         const ks = keys.filter(k => k.ri === ri && k.p);
         const ry = keys.some(k => k.ri === ri && k.ry);
-        if (!d || (!ks.length && !ry)) continue;
+        const kv = keys.some(k => k.ri === ri && k.k);
+        if (!d || (!ks.length && !ry && !kv)) continue;
         if (!ks.length && ff?.length) {
           // its freeform's tilt in y takes up the conic's change of slope there instead
           const y = S0[ri - 1].d; // (signed: where the axis ray lands)
@@ -1102,9 +1159,19 @@
           ffConic.set(ri, () => cs() - c0);
           continue;
         }
+        if (!ks.length && ry && kv) {
+          const c = 1 / R[ri].R;
+          rOfK.set(
+            keys.find(k => k.ri === ri && k.ry),
+            { ri, d, s: (c * d) / Math.sqrt(1 - (1 + (R[ri].k || 0)) * c * c * d * d) },
+          );
+          continue;
+        }
         if (!ks.length)
           throw new Error(
-            `keeping the focal plane holds the radius of surface ${ri}, off its axis, unless its terms vary too`,
+            kv
+              ? `keeping the focal plane holds the conic constant of surface ${ri}, off its axis, unless its radius varies too`
+              : `keeping the focal plane holds the radius of surface ${ri}, off its axis, unless its terms vary too`,
           );
         const q = ks.reduce((a, b) => (b.p < a.p ? b : a));
         const w = p => p * d ** (p - 1);
@@ -1138,21 +1205,24 @@
       ff.c[ky] = (ff.c[ky] ?? 0) + f * Rn * (-si * gx + co * gy);
       ff.c[k0] = (ff.c[k0] ?? 0) + want[0] - at()[0];
     };
-    const free = keys.filter(k => !dep.has(k));
-    const val = ({ ri, p, rx, ry, ff, d }) =>
-      rx
-        ? R[ri].Rx
-          ? 1 / R[ri].Rx
-          : 0
-        : ry
-          ? R[ri].R
-            ? 1 / R[ri].R
+    let bad = false;
+    const free = keys.filter(k => !dep.has(k) && !rOfK.has(k));
+    const val = ({ ri, p, rx, ry, ff, k, d }) =>
+      k
+        ? (R[ri].k ?? 0)
+        : rx
+          ? R[ri].Rx
+            ? 1 / R[ri].Rx
             : 0
-          : ff
-            ? (R[ri].ff.c[ff] ?? 0)
-            : d
-              ? R[ri].d
-              : (R[ri].asph[p] ?? 0);
+          : ry
+            ? R[ri].R
+              ? 1 / R[ri].R
+              : 0
+            : ff
+              ? (R[ri].ff.c[ff] ?? 0)
+              : d
+                ? R[ri].d
+                : (R[ri].asph[p] ?? 0);
     // retilt: the last surface's tilt and tiltY (deg) vary too: a detector following a tilted focal surface
     const det = R[last + 1];
     const get = () => [
@@ -1161,13 +1231,20 @@
       ...(retilt ? [det.tilt ?? 0, det.tiltY ?? 0] : []),
     ];
     const set = x => {
-      free.forEach(({ ri, p, rx, ry, ff, d, sc }, m) => {
+      free.forEach(({ ri, p, rx, ry, ff, k, d, sc }, m) => {
         if (ff) return void (R[ri].ff.c[ff] = x[m] / sc);
+        if (k) return void (R[ri].k = x[m] / sc);
         if (d) return void (R[ri].d = x[m] / sc);
         if (!rx && !ry) return void (R[ri].asph[p] = x[m] / sc);
         const cv = x[m] / sc;
         R[ri][rx ? 'Rx' : 'R'] = cv ? 1 / cv : 0;
       });
+      bad = false;
+      for (const { ri, d, s } of rOfK.values()) {
+        const q = 1 + s * s * (1 + (R[ri].k || 0)); // (≤ 0: no conic of that k has that slope there)
+        if (q > 0) R[ri].R = (d * Math.sqrt(q)) / s;
+        else bad = true;
+      }
       for (const [q, { ks, w, cs, g }] of dep)
         R[q.ri].asph[q.p] = (g - cs() - ks.reduce((t, k) => t + w(k.p) * R[k.ri].asph[k.p], 0)) / w(q.p);
       for (const [ri, want] of ffHeld) {
@@ -1178,8 +1255,9 @@
       if (refocus) R[last].t = x[nf];
       if (retilt) [det.tilt, det.tiltY] = x.slice(nf + (refocus ? 1 : 0), nf + (refocus ? 3 : 2));
     };
-    // bounds: a step past one is refused
+    // bounds: a step past one is refused (and one that leaves R nothing to solve to)
     const within = () =>
+      !bad &&
       vary.every(({ ri, lim }) =>
         Object.entries(lim ?? {}).every(([k, [lo, hi]]) => {
           const v = R[ri][k] ?? 0;
@@ -1203,6 +1281,29 @@
       for (let b = 0; b < bundles.length; b++) {
         const { rows: rs, S } = sys[bundles[b].c];
         const Sl = atWavelength(S, rs, bundles[b].l, lambda);
+        if (kind === 'wfe') {
+          // each ray's OPD (waves) from the fitted sphere, about the weighted mean (piston in the quadrature's measure)
+          const { rs: ws, A, u, l } = waveIn(S, Sl, upto(bundles[b].c), keepQ[b], bundles[b].f);
+          const ok = ws.filter(Boolean);
+          if (!pen && ok.length < ws.length) return null;
+          if (ok.length < 5) return null;
+          const opd = Optics.wavefront(ok, add(A, u, wEnd[b] ? l : 0), u).opd.map(
+            v => v / (bundles[b].l * 1e-3),
+          );
+          let m = 0;
+          const wv = ws.map(r => (r ? opd[m++] : null));
+          const w = keepQ[b].map((q, i) => (ws[i] ? q[2] : 0));
+          const Wt = w.reduce((s, v) => s + v, 0);
+          const mean = wv.reduce((s, v, i) => s + (v === null ? 0 : w[i] * v), 0) / Wt;
+          const nl = ws.length - ok.length;
+          out.lost += nl;
+          if (pen) extra.push(W * Math.sqrt(nl));
+          wv.forEach((v, i) =>
+            out.push(v === null ? 0 : scale[b] * Math.sqrt((w[i] * ok.length) / Wt) * (v - mean)),
+          );
+          out.nv += ok.length;
+          continue;
+        }
         const pts = [];
         const K = kind === 'rms' && by === 'rms' ? keepQ[b] : keep[b]; // (FWHM's start: the RMS of its own rays)
         for (const [x, y] of K) {
@@ -1255,7 +1356,7 @@
     const cost = r => (r ? r.reduce((s, v) => s + v * v, 0) : Infinity);
     const rms = r => {
       const m = r.slice(0, r.length - (r.np ?? 0));
-      return Math.sqrt(((along === 'r' ? 2 : 1) * cost(m)) / Math.max(1, r.nv ?? m.length));
+      return Math.sqrt(((along === 'r' && !wfe ? 2 : 1) * cost(m)) / Math.max(1, r.nv ?? m.length));
     };
     let x = get();
     const r0 = res();
@@ -1331,7 +1432,8 @@
       after: rms(r),
       along,
       by,
-      units,
+      units: wfe ? 'waves' : units,
+      ...(wfe && { wfeAt: wri }),
       nb: bundles.length,
       lost: r.lost,
       fixed,

@@ -200,10 +200,11 @@
     return t ? -dot(t[1], t[0]) / dot(t[0], t[0]) : NaN;
   }
 
-  /** 3D: the near-axis ray leaving surface j in the tangential plane (that of the last fold up to j: the plane of its incoming
-   *  and outgoing axes; the pupil's y without one), as its offset from the axis and its transverse slope per unit along the
-   *  axis. A combination of the pupil-x and pupil-y rays, which is exact to first order. Null when lost. */
-  function tangent(S, j, h) {
+  /** 3D: the near-axis ray leaving surface j in the tangential plane (that of the last fold up to j, or up to surface `at`:
+   *  the plane of its incoming and outgoing axes; the pupil's y without one), as its offset from the axis and its transverse
+   *  slope per unit along the axis. A combination of the pupil-x and pupil-y rays, which is exact to first order. Null when
+   *  lost. */
+  function tangent(S, j, h, at = j) {
     const s = S[j];
     const u = s.uOut;
     const one = (px, py) => {
@@ -220,7 +221,7 @@
       ];
     };
     let n = null;
-    for (let k = j; k >= 0 && !n; k--) {
+    for (let k = Math.min(at, S.length - 1); k >= 0 && !n; k--) {
       const c = cross(S[k].uIn, S[k].uOut);
       if (Math.hypot(...c) > 1e-9) n = unit(c);
     }
@@ -284,8 +285,14 @@
   }
 
   /** The focus of the beam arriving at surface i (0-based): where its paraxial on-axis beam converges or seems to diverge from,
-   *  on the incoming axis; null when it is collimated. For a stigmatic upstream this is exact (one ray at any height crosses it). */
-  function inFocus(S, i) {
+   *  on the incoming axis; null when it is collimated. For a stigmatic upstream this is exact (one ray at any height crosses it).
+   *  An aberrated beam (a plate in a diverging beam, say) has no point every ray crosses: its focus is where its near-axis rays
+   *  do, the paraxial one, which a perfect mirror on it images on its other focus, the rest of the aberration passed on. An
+   *  astigmatic one (a plate tilted out of the plane, a crystal) has two, a line focus in each principal plane: this is the
+   *  one in the tangential plane, that of the last fold up to i − 1, or up to surface `at`. A mirror asks with its own
+   *  (at = i, before it and after it), so the point it images is exactly where it puts its image, whichever way upstream
+   *  folds. Planar: the meridional ray alone, exact for any aberration. */
+  function inFocus(S, i, at = i - 1) {
     if (!i) return S.beam ? [0, 0, S.beam] : null;
     const s = S[i - 1];
     const h = S.ap * 1e-4;
@@ -294,7 +301,7 @@
     const u = s.uOut;
     const [q] = toPlane([r], s.P, u);
     const planar = u[0] === 0 && r.u[0] === 0 && r.p[0] === 0;
-    const t = planar ? null : tangent(S, i - 1, h);
+    const t = planar ? null : tangent(S, i - 1, h, at);
     if (!planar && !t) return null;
     const z = planar
       ? -q.xy[1] / (dot(r.u, [0, u[2], -u[1]]) / dot(r.u, u))
@@ -305,12 +312,14 @@
   /** Whether curved mirror i (0-based) images perfectly (null when it isn't a curved mirror): one of its foci sits on the focus of
    *  the beam arriving at it (it then images that point on its other focus, at infinity for a paraboloid), or, in a collimated
    *  beam, it is a paraboloid whose axis is parallel to the beam. Geometry only; locks don't matter. Asphere terms, a toroid or a
-   *  freeform: never. */
+   *  freeform: never, but only ones that shape it (cleared ones, a freeform without terms or an Rx sweeping the curve into
+   *  itself, leave the conic). The incoming focus is in its own fold plane (see inFocus). */
   function stigmatic(S, i, tol = 1e-7) {
     const s = S[i];
     if (!s?.mirror || !s.c) return null;
-    if (s.A || s.tor || s.F) return false;
-    const fin = inFocus(S, i);
+    const tor = s.tor && !(s.cx === s.c && !s.k);
+    if (s.A || tor || (s.F && s.F.P.some(a => a.some(Boolean)))) return false;
+    const fin = inFocus(S, i, i);
     if (fin) {
       const L = Math.hypot(...add(fin, s.P, -1)) + Math.abs(1 / s.c);
       return foci(s).some(f => f && Math.hypot(...add(f, fin, -1)) < tol * L);
